@@ -2,7 +2,7 @@
 
 Play HTTPS video on Android and iOS with one React Native component. Use VidFlow’s touch controls, switch to the platform player controls, or build your own interface with a hook.
 
-![Landscape player with playback controls, chapter markers, and a buffered timeline](./docs/previews/landscape.webp)
+![Landscape player with playback controls, chapter markers, and a buffered timeline](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/landscape.webp)
 
 **Beta** for React Native’s New Architecture, written in TypeScript and licensed under MIT.
 
@@ -69,29 +69,29 @@ Use one `SafeAreaProvider` at your app root. Omit the wrapper here if your app a
 
 These are rendered examples of the shared controls using a generated still and sample stream metadata. Available buttons and tracks depend on the source and the callbacks you provide.
 
-![Embedded player with skip buttons, playback speed, and video quality](./docs/previews/embedded.webp)
+![Embedded player with skip buttons, playback speed, and video quality](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/embedded.webp)
 
 | Portrait fullscreen | Settings | Video quality |
 | --- | --- | --- |
-| ![Portrait player](./docs/previews/portrait.webp) | ![Portrait settings sheet](./docs/previews/portrait-settings.webp) | ![Portrait resolution selector](./docs/previews/portrait-quality.webp) |
+| ![Portrait player](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/portrait.webp) | ![Portrait settings sheet](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/portrait-settings.webp) | ![Portrait resolution selector](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/portrait-quality.webp) |
 
 | Landscape settings | Playback speed |
 | --- | --- |
-| ![Landscape settings panel](./docs/previews/landscape-settings.webp) | ![Landscape speed selector](./docs/previews/landscape-speed.webp) |
+| ![Landscape settings panel](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/landscape-settings.webp) | ![Landscape speed selector](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/landscape-speed.webp) |
 
 <details>
 <summary>More player states and gestures</summary>
 
 | Seeking | Double-tap skip |
 | --- | --- |
-| ![Seek timestamp](./docs/previews/seek.webp) | ![Skip feedback](./docs/previews/double.webp) |
-| ![Brightness feedback](./docs/previews/brightness.webp) | ![Volume feedback](./docs/previews/volume.webp) |
-| ![Playback controls locked](./docs/previews/locked.webp) | ![Controls hidden](./docs/previews/hidden.webp) |
-| ![Initial loading](./docs/previews/loading.webp) | ![Buffering](./docs/previews/buffering.webp) |
-| ![Connection lost](./docs/previews/network.webp) | ![Playback error](./docs/previews/error.webp) |
-| ![Paused player](./docs/previews/paused.webp) | ![Replay after completion](./docs/previews/ended.webp) |
+| ![Seek timestamp](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/seek.webp) | ![Skip feedback](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/double.webp) |
+| ![Brightness feedback](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/brightness.webp) | ![Volume feedback](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/volume.webp) |
+| ![Playback controls locked](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/locked.webp) | ![Controls hidden](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/hidden.webp) |
+| ![Initial loading](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/loading.webp) | ![Buffering](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/buffering.webp) |
+| ![Connection lost](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/network.webp) | ![Playback error](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/error.webp) |
+| ![Paused player](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/paused.webp) | ![Replay after completion](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/ended.webp) |
 
-[Portrait speed selector](./docs/previews/portrait-speed.webp) | [Landscape quality selector](./docs/previews/landscape-quality.webp)
+[Portrait speed selector](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/portrait-speed.webp) | [Landscape quality selector](https://raw.githubusercontent.com/dhruvesaral-ai/react-native-vidflow/main/docs/previews/landscape-quality.webp)
 
 </details>
 
