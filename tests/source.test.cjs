@@ -1,0 +1,18 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const ts = require('typescript');
+const fs = require('node:fs');
+const src = fs.readFileSync(require.resolve('../src/source.ts'),'utf8');
+const api = {};
+new Function('exports',ts.transpile(src,{module:ts.ModuleKind.CommonJS}))(api);
+const config = (source,os='android') => JSON.parse(api.configuration(source,os));
+const uri='https://media.example/video';
+const drm={type:'widevine',licenseUrl:'https://license.example',token:'test'};
+test('clear MP4 omits credentials',()=>assert.deepEqual(config({uri,type:'mp4'}),{uri,type:'mp4'}));
+test('reject insecure media',()=>assert.throws(()=>config({uri:'http://media.example',type:'hls'})));
+test('DASH and Widevine',()=>assert.equal(config({uri,type:'dash',drm}).license,drm.licenseUrl));
+test('reject header injection',()=>assert.throws(()=>config({uri,type:'dash',drm:{...drm,token:'a\nb'}})));
+test('reject DASH on iOS',()=>assert.throws(()=>config({uri,type:'dash'},'ios')));
+test('reject Widevine on iOS',()=>assert.throws(()=>config({uri,type:'hls',drm},'ios')));
+test('reject incomplete FairPlay',()=>assert.throws(()=>config({uri,type:'hls',drm:{...drm,type:'fairplay'}},'ios')));
+test('FairPlay HLS',()=>assert.equal(config({uri,type:'hls',drm:{...drm,type:'fairplay',contentId:'abc',certificateUrl:uri}},'ios').contentId,'abc'));

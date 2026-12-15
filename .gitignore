@@ -1,0 +1,15 @@
+node_modules/
+.gradle/
+build/
+.cxx/
+Pods/
+*.xcworkspace/
+.DS_Store
+*.tgz
+.env*
+local.properties
+*.aar
+*.xcframework/
+*.keystore
+!debug.keystore
+

@@ -1,0 +1,21 @@
+apply plugin: 'com.android.library'
+apply plugin: 'com.facebook.react'
+android {
+    namespace 'com.dhruv.vidflow'
+    compileSdk rootProject.ext.compileSdkVersion
+    defaultConfig { minSdk 24 }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+react {
+    libraryName = 'DhruvVidFlowSpec'
+    codegenJavaPackageName = 'com.dhruv.vidflow'
+}
+dependencies {
+    implementation 'com.facebook.react:react-android'
+    ['exoplayer','exoplayer-dash','exoplayer-hls','ui','database','datasource'].each {
+        implementation "androidx.media3:media3-$it:1.8.0"
+    }
+}

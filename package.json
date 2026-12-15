@@ -1,0 +1,40 @@
+{
+  "name": "@dhruv_codess/react-native-vidflow",
+  "version": "0.1.0-beta.1",
+  "description": "React Native Fabric video player for Android Media3 and iOS AVPlayer with experimental DRM support.",
+  "author": "Dhruv Verma",
+  "license": "MIT",
+  "publishConfig": { "access": "public", "tag": "beta" },
+  "files": ["src", "android/src/main", "android/build.gradle", "ios", "DhruvVidFlow.podspec", "LICENSE", "README.md"],
+  "main": "src/index.tsx",
+  "types": "src/index.tsx",
+  "react-native": "src/index.tsx",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.cjs"
+  },
+  "peerDependencies": {
+    "react": ">=19",
+    "react-native": ">=0.79"
+  },
+  "devDependencies": {
+    "react": "19.0.0",
+    "react-native": "0.79.0",
+    "@types/react": "^19.0.0",
+    "typescript": "5.0.4"
+  },
+  "codegenConfig": {
+    "name": "DhruvVidFlowSpec",
+    "type": "all",
+    "jsSrcsDir": "src",
+    "android": {
+      "javaPackageName": "com.dhruv.vidflow"
+    },
+    "ios": {
+      "modulesProvider": { "VidFlowDownloads": "VidFlowDownloads" },
+      "componentProvider": {
+        "DhruvVidFlow": "DhruvVidFlowView"
+      }
+    }
+  }
+}
