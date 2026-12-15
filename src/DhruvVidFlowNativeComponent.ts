@@ -6,8 +6,10 @@ interface NativeProps extends ViewProps {
   configuration: string;
   preferences: string;
   lifecycle: string;
+  security: string;
   pipRequest: string;
   onLifecycle?: DirectEventHandler<Readonly<{event: string; value: string}>>;
+  onSecurity?: DirectEventHandler<Readonly<{event: string; value: string}>>;
   paused: boolean;
   speed: Double;
   controls: boolean;

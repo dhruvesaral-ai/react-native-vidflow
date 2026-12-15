@@ -593,11 +593,6 @@ export function Overlay(p: Props) {
         }}
       />
       {error && <View pointerEvents="none" style={[fill, { backgroundColor: t.chip }]} />}
-      {!!p.watermark && (
-        <View style={fill} pointerEvents="none">
-          {p.watermark}
-        </View>
-      )}
       {!panel && !locked && !feedback && (
         <Animated.View
           pointerEvents={ready ? 'box-none' : 'none'}

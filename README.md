@@ -6,7 +6,7 @@ Play HTTPS video on Android and iOS with one React Native component. Use VidFlow
 
 **Beta** for React Native’s New Architecture, written in TypeScript and licensed under MIT.
 
-[Installation](#installation) | [Quick start](#quick-start) | [Previews](#previews) | [Controls](#controls) | [Offline playback](#offline-playback) | [DRM](#drm) | [Troubleshooting](#troubleshooting)
+[Installation](#installation) | [Quick start](#quick-start) | [Previews](#previews) | [Controls](#controls) | [Security](#content-security-and-watermarking) | [Offline playback](#offline-playback) | [DRM](#drm) | [Troubleshooting](#troubleshooting)
 
 ## Installation
 
@@ -147,7 +147,7 @@ export function Watch({ source, back }: { source: Source; back: () => void }) {
 | `theme` | Colors, font family, font size, panel radius, and icon stroke width |
 | `renderIcon(name, size, color)` | Return a custom icon or return `undefined` to use the default |
 | `hiddenControls`, `autoHideMs` | Hide named controls and change the auto-hide delay |
-| `watermark` | Overlay a React node. A watermark alone cannot prevent capture. |
+| `watermark` | Overlay a React node. Prefer `watermarks` for dynamic positioning and modes. |
 | `fullscreen`, `onFullscreenChange` | The app controls layout, orientation, navigation, and system bars |
 | `onBack`, `onPictureInPicture` | Optional host actions. A custom PiP callback overrides the built-in entry action. |
 | `onPlayback` | Receives state, position, duration, error code, and optional buffered time and tracks |
@@ -289,6 +289,7 @@ A resolved `start()` means the transfer was submitted. Wait for `completed` befo
 | `cancel(id)`, `remove(id)` | Discard the download and its local data |
 | `getAll()`, `getStorage()` | Read queue status and storage estimates in bytes |
 | `renewLicense(options)`, `licenseRemaining(id)` | Supply fresh credentials or check the remaining lease in seconds |
+| `getLicenseStatus(id, warningSeconds?)` | Return `{ videoId, status, remainingSeconds }` (`valid`, `expiring`, `expired`, `unknown`, `clear`) |
 | `removeExpired()` | Explicitly remove confirmed expired items. Unknown expiry is skipped. |
 
 **Android** uses a foreground download service. Handle notification permission on Android 13+. Wi-Fi-only preparation needs an active Wi-Fi connection. If a URL expires, remove the failed entry and start again with a fresh URL.
@@ -332,6 +333,121 @@ export function fairplay(
 For protected downloads, pass the same `drm` object to `start()` with an offline entitlement. Android requires Widevine initialization data in the DASH manifest. The iOS implementation targets single-key FairPlay content. A remaining license duration of `null` means unknown, including on iOS.
 
 Keep provider secrets on your backend. Never log the full source or put license credentials in URLs. Native download systems may persist media URLs. Enforce access before offline playback and remove private downloads on logout. Local deletion may leave provider-side license quotas unchanged.
+
+## Content security and watermarking
+
+All security and watermark features are **opt-in and disabled by default**. Combine `security`, `watermarks`, and `licenseOptions` with native DRM when distributing protected video.
+
+```tsx
+import React from 'react';
+import {
+  VidFlowPlayer,
+  useVidFlowPlayer,
+  type Source,
+} from '@dhruv_codess/react-native-vidflow';
+
+export function ProtectedPlayer({ source, userId }: { source: Source; userId: string }) {
+  const player = useVidFlowPlayer();
+
+  return (
+    <VidFlowPlayer
+      source={source}
+      player={player}
+      controls
+      security={{
+        preventScreenshots: true,
+        preventScreenRecording: true,
+        protectAppSwitcher: true,
+        allowExternalDisplay: false,
+        allowAirPlay: false,
+        captureAction: 'pause',
+      }}
+      watermarks={[
+        {
+          type: 'text',
+          text: `User ID: ${userId}`,
+          mode: 'floating',
+          opacity: 0.3,
+          fontSize: 14,
+          color: '#FFFFFF',
+          rotation: -20,
+          interval: 10000,
+          animated: true,
+        },
+        {
+          type: 'image',
+          source: require('./logo.png'),
+          position: 'top-right',
+          opacity: 0.5,
+          width: 80,
+          height: 40,
+        },
+      ]}
+      licenseOptions={{
+        expirationWarningSeconds: 300,
+        onRenewLicense: async ({ reason, videoId }) => {
+          // Fetch fresh credentials from your backend without embedding secrets in the app.
+          const fresh = await fetchFreshPlaybackCredentials(reason, videoId);
+          return fresh;
+        },
+      }}
+      onScreenCaptureChange={(e) => console.log('Capture:', e.captured)}
+      onScreenshotDetected={(e) => console.log('Screenshot at:', e.timestamp)}
+      onExternalDisplayChange={(e) => console.log('External display:', e.connected, e.type)}
+      onSecurityViolation={(e) => console.log('Violation:', e.type, e.active)}
+      onLicenseExpiring={(e) => console.log('Expiring in:', e.remainingSeconds)}
+      onLicenseExpired={() => console.log('License expired')}
+      onLicenseRenewed={() => console.log('License renewed')}
+    />
+  );
+}
+```
+
+### Security options (`security`)
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `preventScreenshots` | `false` | Sets `FLAG_SECURE` on the active Android window; emits `screenshot` violations on iOS when detected |
+| `preventScreenRecording` | `false` | Sets `FLAG_SECURE` on Android; detects `UIScreen.isCaptured` on iOS and enforces `captureAction` |
+| `protectAppSwitcher` | `false` | Protects Android Recents snapshots (`FLAG_SECURE` / API 33+ `setRecentsScreenshotEnabled(false)`) and covers iOS views with an opaque shield on resign-active |
+| `allowExternalDisplay` | `true` | Detects external/presentation displays and restricts playback when `false` |
+| `allowAirPlay` | `true` | Configures `AVPlayer.allowsExternalPlayback` on iOS and restricts AirPlay when `false` |
+| `captureAction` | `'pause'` | `'pause'` pauses and obscures playback; `'obscure'` covers the video with the fallback UI; `'none'` emits callbacks only |
+| `messages` | — | Optional per-reason fallback messages (`screenshot`, `screen_recording`, `external_display`, `airplay`, `drm_output_protection`, `license_expired`) |
+| `renderFallback` | — | Custom React fallback component receiving `{ reason, message, canRetry, retry }` |
+
+### Dynamic watermarks (`watermarks`)
+
+Pass one or more entries in `watermarks`. The legacy `watermark` ReactNode prop remains supported and renders across both controlled and headless players.
+
+- **Types:** `'text'` (`text`, `fontFamily`, `fontSize`, `color`), `'image'` (`source`, `width`, `height`), and `'component'` (`render` or `component`).
+- **Modes:** `'fixed'` (`position`: `'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center' | { x, y }`), `'floating'` (moves to random safe coordinates every `interval` ms with smooth animation unless reduced motion is enabled), and `'tiled'` (staggered repeating grid with `tileSpacing`).
+- **Styling & bounds:** Configurable `opacity`, `rotation` (degrees), `animated`, and `safeArea`. Bounds respect safe-area insets and reserve space away from playback controls.
+
+### License lifecycle (`licenseOptions`)
+
+- `expirationWarningSeconds` sets the warning window before expiration (`onLicenseExpiring`).
+- `expiresAt` accepts an optional epoch timestamp in milliseconds for client-tracked online/offline leases.
+- `onRenewLicense` lets your app supply fresh credentials (`Source` or `Source['drm']`, or renew an offline download via `VidFlowDownload.renewLicense()`). VidFlow deduplicates concurrent renewal calls and never logs tokens, license URLs, or license responses.
+- For offline Widevine downloads on Android, `VidFlowDownload.getLicenseStatus(videoId, warningSeconds)` reports `'valid' | 'expiring' | 'expired' | 'unknown' | 'clear'`.
+
+### Platform compatibility matrix
+
+| Feature | Android (Media3 / Widevine) | iOS (AVPlayer / FairPlay) | Platform limitations |
+| --- | --- | --- | --- |
+| Prevent screenshots | Supported (`FLAG_SECURE`) | Detection only (`UIApplicationUserDidTakeScreenshotNotification`); FairPlay frames blackout natively | iOS does not allow blocking screenshots of clear (non-DRM) views with public APIs |
+| Prevent screen recording | Supported (`FLAG_SECURE`) | Supported (`UIScreen.isCaptured` + `pause`/`obscure`) | Requires `preventScreenRecording: true`; iOS detects capture via `UIScreen` |
+| App-switcher snapshot protection | Supported (`FLAG_SECURE` / API 33+ `setRecentsScreenshotEnabled`) | Supported (native shield on `UIApplicationWillResignActiveNotification`) | Applied only while the player view is mounted and active; restored on unmount |
+| Multiple player instances | Supported (reference-counted per `Window`) | Supported (per-view shield & `AVPlayer` settings) | Window `FLAG_SECURE` is restored to its pre-player state when the last secure player unmounts |
+| External display restriction | Supported (`DisplayManager` presentation displays) | Supported (`UIScreen.screens` + `mirroredScreen`) | Wired/wireless presentation displays; DRM HDCP is enforced by Widevine/FairPlay CDM |
+| AirPlay restriction | N/A | Supported (`AVPlayer.allowsExternalPlayback`) | iOS-specific feature |
+| Watermarks during system PiP | Not rendered inside PiP window | Not rendered inside PiP window | OS-managed PiP windows render the native video layer only; React Native overlays cannot draw inside system PiP |
+| Offline license remaining time | Supported (Widevine `OfflineLicenseHelper`) | Returns `null` (unknown) unless `expiresAt` is provided | `AVAssetResourceLoaderDelegate` does not expose FairPlay CKC expiration directly |
+
+### Android & iOS security configuration
+
+- **Android:** The library manifest declares `android.permission.DETECT_SCREEN_CAPTURE` (install-time permission on Android 14+ for screenshot detection when `FLAG_SECURE` is off). No extra Activity changes are required for `FLAG_SECURE` or `DisplayManager`.
+- **iOS:** Uses supported public UIKit and AVFoundation APIs only (`UIScreenCapturedDidChangeNotification`, `UIApplicationUserDidTakeScreenshotNotification`, `UIApplicationWillResignActiveNotification`, `UIScreenDidConnectNotification`, `AVPlayer.allowsExternalPlayback`). No private APIs are used.
 
 ## Troubleshooting
 

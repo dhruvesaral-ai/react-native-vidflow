@@ -50,6 +50,7 @@ const paths = {
   volume: 'M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14',
   chapters: 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11',
   network: 'M2 8q3-3 6-3m5 0q6 0 9 3M5 12q3-3 7-3m5 1 2 2M9 16q3-3 6 0M12 20h.1M3 3l18 18',
+  shield: 'M12 2l8 4v6c0 5.2-3.4 9.6-8 11-4.6-1.4-8-5.8-8-11V6l8-4zm0 6v5m0 3.5h.01',
 };
 export type IconName = keyof typeof paths;
 export type IconRenderer = (name: IconName, size: number, color: string) => React.ReactNode;

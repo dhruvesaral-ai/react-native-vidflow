@@ -1,7 +1,14 @@
 import {useEffect, useState} from 'react';
 import {Platform} from 'react-native';
 import Native from './NativeVidFlowDownloads';
+import {classifyLicenseState, type LicenseStatus} from './security';
 import {configuration, checkId, type OnlineSource} from './source';
+
+export type LicenseStatusInfo = {
+  videoId: string;
+  status: LicenseStatus;
+  remainingSeconds: number | null;
+};
 
 export type DownloadOptions = {
   videoId: string;
@@ -84,6 +91,16 @@ export const VidFlowDownload = {
   async licenseRemaining(videoId:string){
     checkId(videoId);
     return run<number|null>('remaining',{videoId});
+  },
+  async getLicenseStatus(videoId:string, warningSeconds=300):Promise<LicenseStatusInfo> {
+    checkId(videoId);
+    const rows = await VidFlowDownload.getAll();
+    const row = rows.find(item => item.videoId === videoId);
+    if (!row) return {videoId, status: 'unknown', remainingSeconds: null};
+    if (!row.protected) return {videoId, status: 'clear', remainingSeconds: null};
+    if (row.status === 'expired') return {videoId, status: 'expired', remainingSeconds: 0};
+    const remainingSeconds = await VidFlowDownload.licenseRemaining(videoId);
+    return {videoId, status: classifyLicenseState(remainingSeconds, warningSeconds), remainingSeconds};
   },
   async removeExpired(){
     for (const row of await VidFlowDownload.getAll()) {

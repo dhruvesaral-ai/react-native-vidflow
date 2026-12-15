@@ -12,11 +12,12 @@ function load(name, modules={}) {
   return output;
 }
 const source=load('source');
+const security=load('security');
 
 function bridge(os='android',respond=()=>null) {
   const calls=[];
   const api=load('downloads',{
-    'react':{},'react-native':{Platform:{OS:os}},'./source':source,
+    'react':{},'react-native':{Platform:{OS:os}},'./source':source,'./security':security,
     './NativeVidFlowDownloads':{default:{async execute(command,payload) {
       const data=JSON.parse(payload);
       calls.push([command,data]);

@@ -2,6 +2,7 @@
 #include <cmath>
 #import "VFOffline.h"
 #import "VFPlayback.h"
+#import "VFSecurity.h"
 #import <AVKit/AVKit.h>
 #import <React/UIView+React.h>
 #import <react/renderer/components/DhruvVidFlowSpec/ComponentDescriptors.h>
@@ -85,8 +86,10 @@ using namespace facebook::react;
     AVPlayerViewController *_controller;
     AVPlayer *_player;
     VFPlayback *_lifecycle;
+    VFSecurity *_security;
     VFSurface *_surface;
     BOOL _customLayer;
+    BOOL _drmConfigured;
     VFKeyLoader *_keys;
     id _tick;
     id _ended;
@@ -107,6 +110,7 @@ using namespace facebook::react;
         _controller.player = _player;
         _surface=[VFSurface new];
         _lifecycle=[[VFPlayback alloc] initWithHost:self player:_player controller:_controller surface:_surface];
+        _security=[[VFSecurity alloc] initWithHost:self player:_player];
         __weak DhruvVidFlowView *weakSelf=self;
         _lifecycle.event=^(NSString *event,NSString *value) {
             DhruvVidFlowView *v=weakSelf;
@@ -115,6 +119,15 @@ using namespace facebook::react;
             if (v->_eventEmitter) {
                 auto emitter=std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
                 emitter->onLifecycle({event.UTF8String,value.UTF8String});
+            }
+        };
+        _security.event=^(NSString *event,NSString *value) {
+            DhruvVidFlowView *v=weakSelf;
+            if (!v) return;
+            [v sync];
+            if (v->_eventEmitter) {
+                auto emitter=std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
+                emitter->onSecurity({event.UTF8String,value.UTF8String});
             }
         };
         _controller.showsPlaybackControls = NO;
@@ -149,7 +162,7 @@ using namespace facebook::react;
 - (void)sync {
     _lifecycle.paused=_paused;
     _lifecycle.speed=_speed;
-    if (_paused || !self.window || !_lifecycle.mayPlay) [_player pause];
+    if (_paused || !self.window || !_lifecycle.mayPlay || !_security.mayPlay) [_player pause];
     else {
         [_lifecycle acquireAudio];
         [_player playImmediatelyAtRate:_speed > 0 ? _speed : 1];
@@ -200,7 +213,10 @@ static int VFStatus;
         if ([(AVPlayerItem *)object status]==AVPlayerItemStatusReadyToPlay) {
             [self applyPreferences];
             [self report:"ready"];
-        } else if ([(AVPlayerItem *)object status]==AVPlayerItemStatusFailed) [self report:"error"];
+        } else if ([(AVPlayerItem *)object status]==AVPlayerItemStatusFailed) {
+            [_security handlePlaybackError:((AVPlayerItem *)object).error drmConfigured:_drmConfigured];
+            [self report:"error"];
+        }
     });
 }
 - (void)report:(const char *)state {
@@ -232,6 +248,8 @@ static int VFStatus;
     [_player pause];
     [_player replaceCurrentItemWithPlayerItem:nil];
     _keys = nil;
+    _drmConfigured = NO;
+    [_security clearSessionViolations];
 }
 - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &)oldProps {
     const auto &next = *std::static_pointer_cast<const DhruvVidFlowProps>(props);
@@ -264,6 +282,12 @@ static int VFStatus;
             }
         }
         [_lifecycle configure:policy native:!custom];
+        [_security applyShield];
+    }
+    if (next.security != prev.security) {
+        NSData *secJson=[NSData dataWithBytes:next.security.data() length:next.security.size()];
+        NSDictionary *secPolicy=[NSJSONSerialization JSONObjectWithData:secJson options:0 error:nil];
+        [_security configure:[secPolicy isKindOfClass:NSDictionary.class] ? secPolicy : @{}];
     }
     if (next.pipRequest!=prev.pipRequest && !next.pipRequest.empty()) [_lifecycle enter];
     AVPlayer *player = _player;
@@ -279,6 +303,7 @@ static int VFStatus;
         }
         if (url) {
             AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
+            _drmConfigured = (offline && [VFOffline key:config[@"videoId"]].length > 0) || config[@"license"] != nil;
             if (offline || config[@"license"]) {
                 _keys = [VFKeyLoader new];
                 _keys.config = config;
@@ -316,9 +341,13 @@ static int VFStatus;
         [player seekToTime:CMTimeMakeWithSeconds([seek componentsSeparatedByString:@":"].lastObject.doubleValue,600)];
     }
     _surface.videoLayer.videoGravity=_controller.videoGravity;
-    if (lifecycleChanged || next.configuration != prev.configuration || prev.paused != next.paused || prev.speed != next.speed) [self sync];
+    if (lifecycleChanged || next.security != prev.security || next.configuration != prev.configuration || prev.paused != next.paused || prev.speed != next.speed) [self sync];
     [super updateProps:props oldProps:oldProps];
 }
-- (void)prepareForRecycle { [self resetPlayer]; [_lifecycle reset]; [super prepareForRecycle]; }
-- (void)dealloc { [self resetPlayer]; [_lifecycle reset]; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [_security applyShield];
+}
+- (void)prepareForRecycle { [self resetPlayer]; [_lifecycle reset]; [_security reset]; [super prepareForRecycle]; }
+- (void)dealloc { [self resetPlayer]; [_lifecycle reset]; [_security dispose]; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 @end

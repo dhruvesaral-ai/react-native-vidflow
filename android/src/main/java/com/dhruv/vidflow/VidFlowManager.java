@@ -21,6 +21,8 @@ public final class VidFlowManager extends SimpleViewManager<VidFlowView>
     public void setPreferences(VidFlowView v,String json) { v.configure(json); }
     @ReactProp(name="lifecycle")
     public void setLifecycle(VidFlowView v,String json) { v.lifecycle.configure(json); }
+    @ReactProp(name="security")
+    public void setSecurity(VidFlowView v,String json) { v.security.configure(json); }
     @ReactProp(name="pipRequest")
     public void setPipRequest(VidFlowView v,String ticket) {
         if (ticket!=null && !ticket.isEmpty()) v.post(v.lifecycle::enter);
@@ -36,6 +38,7 @@ public final class VidFlowManager extends SimpleViewManager<VidFlowView>
         Map<String,Object> events=new HashMap<>();
         events.put("topPlayback", Collections.singletonMap("registrationName","onPlayback"));
         events.put("topLifecycle", Collections.singletonMap("registrationName","onLifecycle"));
+        events.put("topSecurity", Collections.singletonMap("registrationName","onSecurity"));
         return events;
     }
     public void onDropViewInstance(VidFlowView v) { v.dispose(); super.onDropViewInstance(v); }

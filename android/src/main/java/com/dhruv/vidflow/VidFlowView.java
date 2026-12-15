@@ -15,6 +15,7 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
     boolean paused = true;
     private boolean disposed, syncing;
     final VidFlowLifecycle lifecycle;
+    final VidFlowSecurity security;
     private final Runnable tick = new Runnable() {
         public void run() {
             if (!disposed && player.isPlaying()) { emit("playing",""); postDelayed(this,1000); }
@@ -26,6 +27,7 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         context = c;
         player = new ExoPlayer.Builder(c).build();
         lifecycle=new VidFlowLifecycle(this,c);
+        security=new VidFlowSecurity(this,c);
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
         player.setHandleAudioBecomingNoisy(true);
         setUseController(false);
@@ -101,6 +103,7 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
 
     void load(String raw) {
         int ticket=++generation;
+        security.clearSessionViolations();
         player.stop();
         player.clearMediaItems();
         if (raw == null || raw.isEmpty()) return;
@@ -118,6 +121,9 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
                             try {
                                 player.setMediaSource(VidFlowService.offline(row,lifecycle.title()));
                                 player.prepare();
+                                if (row != null && row.request.keySetId != null) {
+                                    security.startOfflineLicenseMonitor(id, row.request.keySetId);
+                                }
                                 sync();
                             } catch(RuntimeException e) { emit("error","OFFLINE_UNAVAILABLE"); }
                         });
@@ -148,8 +154,22 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
     void sync() {
         if (disposed) return;
         syncing=true;
-        try { player.setPlayWhenReady(!paused && lifecycle.shouldPlay()); }
+        try { player.setPlayWhenReady(!paused && lifecycle.shouldPlay() && security.shouldPlay()); }
         finally { syncing=false; }
+    }
+    void updateSurfaceVisibility() {
+        android.view.View surface = getVideoSurfaceView();
+        if (surface != null) {
+            surface.setVisibility(security.shouldObscure() ? android.view.View.INVISIBLE : android.view.View.VISIBLE);
+        }
+    }
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        security.onAttached();
+    }
+    @Override protected void onDetachedFromWindow() {
+        security.onDetached();
+        super.onDetachedFromWindow();
     }
     @Override public void onPlayWhenReadyChanged(boolean play,int reason) {
         if (disposed || syncing || paused==!play) return;
@@ -165,12 +185,13 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         if(item!=null) lifecycle.updateTitle();
     }
     @Override public void onVideoSizeChanged(VideoSize size) { lifecycle.refresh(); }
-    public void onHostPause() { lifecycle.pause(); }
-    public void onHostResume() { lifecycle.resume(); }
+    public void onHostPause() { lifecycle.pause(); security.onHostPause(); }
+    public void onHostResume() { lifecycle.resume(); security.onHostResume(); }
     public void onHostDestroy() { dispose(); }
     void dispose() {
         if (disposed) return;
         disposed=true;
+        security.dispose();
         lifecycle.dispose();
         removeCallbacks(tick);
         context.removeLifecycleEventListener(this);
@@ -178,7 +199,10 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         setPlayer(null);
         player.release();
     }
-    public void onPlayerError(PlaybackException e) { emit("error", e.getErrorCodeName()); }
+    public void onPlayerError(PlaybackException e) {
+        security.handlePlaybackError(e);
+        emit("error", e.getErrorCodeName());
+    }
     public void onPlaybackStateChanged(int state) {
         if (state==Player.STATE_ENDED) emit("ended","");
         if (state==Player.STATE_BUFFERING) emit("buffering","");
@@ -198,6 +222,15 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         data.putString("event",event);
         data.putString("value",value);
         dispatcher.dispatchEvent(new PlaybackEvent(UIManagerHelper.getSurfaceId(context),getId(),data,"topLifecycle"));
+    }
+    void securityEvent(String event,String value) {
+        if (disposed || getId()==NO_ID) return;
+        var dispatcher=UIManagerHelper.getEventDispatcherForReactTag(context,getId());
+        if (dispatcher==null) return;
+        WritableMap data=Arguments.createMap();
+        data.putString("event",event);
+        data.putString("value",value);
+        dispatcher.dispatchEvent(new PlaybackEvent(UIManagerHelper.getSurfaceId(context),getId(),data,"topSecurity"));
     }
     private void emit(String state,String error) {
         var dispatcher = UIManagerHelper.getEventDispatcherForReactTag(context,getId());
