@@ -1,6 +1,7 @@
 #import "DhruvVidFlowView.h"
 #include <cmath>
 #import "VFOffline.h"
+#import "VFPlayback.h"
 #import <AVKit/AVKit.h>
 #import <React/UIView+React.h>
 #import <react/renderer/components/DhruvVidFlowSpec/ComponentDescriptors.h>
@@ -82,6 +83,10 @@ using namespace facebook::react;
 
 @implementation DhruvVidFlowView {
     AVPlayerViewController *_controller;
+    AVPlayer *_player;
+    VFPlayback *_lifecycle;
+    VFSurface *_surface;
+    BOOL _customLayer;
     VFKeyLoader *_keys;
     id _tick;
     id _ended;
@@ -98,7 +103,20 @@ using namespace facebook::react;
     if ((self = [super initWithFrame:frame])) {
         _props = std::make_shared<const DhruvVidFlowProps>();
         _controller = [AVPlayerViewController new];
-        _controller.player = [AVPlayer new];
+        _player = [AVPlayer new];
+        _controller.player = _player;
+        _surface=[VFSurface new];
+        _lifecycle=[[VFPlayback alloc] initWithHost:self player:_player controller:_controller surface:_surface];
+        __weak DhruvVidFlowView *weakSelf=self;
+        _lifecycle.event=^(NSString *event,NSString *value) {
+            DhruvVidFlowView *v=weakSelf;
+            if (!v) return;
+            if ([event isEqual:@"transport"]) v->_paused=[value isEqual:@"pause"];
+            if (v->_eventEmitter) {
+                auto emitter=std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
+                emitter->onLifecycle({event.UTF8String,value.UTF8String});
+            }
+        };
         _controller.showsPlaybackControls = NO;
         _controller.allowsPictureInPicturePlayback = NO;
         self.contentView = _controller.view;
@@ -112,26 +130,35 @@ using namespace facebook::react;
 - (void)didMoveToWindow {
     [super didMoveToWindow];
     UIViewController *parent = self.reactViewController;
-    if (self.window && parent && !_controller.parentViewController) {
+    if (self.window && _customLayer) {
+        [_lifecycle foreground];
+        [self sync];
+    } else if (self.window && parent && !_controller.parentViewController) {
         [parent addChildViewController:_controller];
         [_controller didMoveToParentViewController:parent];
+        [_lifecycle foreground];
         [self sync];
-    } else if (!self.window && _controller.parentViewController) {
-        [_controller.player pause];
+    } else if (!self.window) {
+        [_player pause];
         [_controller willMoveToParentViewController:nil];
         [_controller removeFromParentViewController];
     }
 }
-- (void)background:(NSNotification *)note { [_controller.player pause]; }
-- (void)foreground:(NSNotification *)note { [self sync]; }
+- (void)background:(NSNotification *)note { [_lifecycle background]; }
+- (void)foreground:(NSNotification *)note { [_lifecycle foreground]; [self sync]; }
 - (void)sync {
-    if (_paused || !self.window || UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
-        [_controller.player pause];
-    else [_controller.player playImmediatelyAtRate:_speed > 0 ? _speed : 1];
+    _lifecycle.paused=_paused;
+    _lifecycle.speed=_speed;
+    if (_paused || !self.window || !_lifecycle.mayPlay) [_player pause];
+    else {
+        [_lifecycle acquireAudio];
+        [_player playImmediatelyAtRate:_speed > 0 ? _speed : 1];
+    }
+    [_lifecycle updateNowPlaying];
 }
 - (void)applyPreferences {
-    AVPlayerItem *item = _controller.player.currentItem;
-    _controller.player.volume = _prefs[@"volume"] ? [_prefs[@"volume"] floatValue] : 1;
+    AVPlayerItem *item = _player.currentItem;
+    _player.volume = _prefs[@"volume"] ? [_prefs[@"volume"] floatValue] : 1;
     _controller.videoGravity = [_prefs[@"fit"] isEqual:@"fill"] ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
     if (!item || item.status != AVPlayerItemStatusReadyToPlay) return;
     CGFloat height = [_prefs[@"quality"] doubleValue];
@@ -169,7 +196,7 @@ static int VFStatus;
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (object!=self->_controller.player.currentItem) return;
+        if (object!=self->_player.currentItem) return;
         if ([(AVPlayerItem *)object status]==AVPlayerItemStatusReadyToPlay) {
             [self applyPreferences];
             [self report:"ready"];
@@ -177,8 +204,9 @@ static int VFStatus;
     });
 }
 - (void)report:(const char *)state {
+    [_lifecycle updateNowPlaying];
     if (!_eventEmitter) return;
-    AVPlayer *p = _controller.player;
+    AVPlayer *p = _player;
     double time = CMTimeGetSeconds(p.currentTime);
     double duration = CMTimeGetSeconds(p.currentItem.duration);
     double buffered=0;
@@ -194,15 +222,15 @@ static int VFStatus;
                          p.currentItem.status == AVPlayerItemStatusFailed ? (network?"NETWORK":"PLAYBACK_FAILED") : ""});
 }
 - (void)resetPlayer {
-    if (_observing) [_controller.player.currentItem removeObserver:self forKeyPath:@"status" context:&VFStatus];
+    if (_observing) [_player.currentItem removeObserver:self forKeyPath:@"status" context:&VFStatus];
     _observing=NO;
     _trackJSON=nil;
-    if (_tick) [_controller.player removeTimeObserver:_tick];
+    if (_tick) [_player removeTimeObserver:_tick];
     if (_ended) [[NSNotificationCenter defaultCenter] removeObserver:_ended];
     _tick = nil;
     _ended = nil;
-    [_controller.player pause];
-    [_controller.player replaceCurrentItemWithPlayerItem:nil];
+    [_player pause];
+    [_player replaceCurrentItemWithPlayerItem:nil];
     _keys = nil;
 }
 - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &)oldProps {
@@ -211,7 +239,34 @@ static int VFStatus;
     _paused = next.paused;
     _speed = next.speed;
     _controller.showsPlaybackControls = next.controls;
-    AVPlayer *player = _controller.player;
+    BOOL lifecycleChanged=next.lifecycle!=prev.lifecycle || next.controls!=prev.controls;
+    if (lifecycleChanged) {
+        NSData *json=[NSData dataWithBytes:next.lifecycle.data() length:next.lifecycle.size()];
+        NSDictionary *policy=[NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+        BOOL custom=!next.controls && [policy[@"pip"] boolValue];
+        if (custom!=_customLayer) {
+            _customLayer=custom;
+            if (custom) {
+                [_controller willMoveToParentViewController:nil];
+                [_controller removeFromParentViewController];
+                _controller.player=nil;
+                _surface.videoLayer.player=_player;
+                self.contentView=_surface;
+            } else {
+                _surface.videoLayer.player=nil;
+                _controller.player=_player;
+                self.contentView=_controller.view;
+                UIViewController *parent=self.reactViewController;
+                if (parent && self.window && !_controller.parentViewController) {
+                    [parent addChildViewController:_controller];
+                    [_controller didMoveToParentViewController:parent];
+                }
+            }
+        }
+        [_lifecycle configure:policy native:!custom];
+    }
+    if (next.pipRequest!=prev.pipRequest && !next.pipRequest.empty()) [_lifecycle enter];
+    AVPlayer *player = _player;
     if (next.configuration != prev.configuration) {
         [self resetPlayer];
         NSData *json = [NSData dataWithBytes:next.configuration.data() length:next.configuration.size()];
@@ -260,9 +315,10 @@ static int VFStatus;
         NSString *seek = [NSString stringWithUTF8String:next.seekRequest.c_str()];
         [player seekToTime:CMTimeMakeWithSeconds([seek componentsSeparatedByString:@":"].lastObject.doubleValue,600)];
     }
-    if (next.configuration != prev.configuration || prev.paused != next.paused || prev.speed != next.speed) [self sync];
+    _surface.videoLayer.videoGravity=_controller.videoGravity;
+    if (lifecycleChanged || next.configuration != prev.configuration || prev.paused != next.paused || prev.speed != next.speed) [self sync];
     [super updateProps:props oldProps:oldProps];
 }
-- (void)prepareForRecycle { [self resetPlayer]; [super prepareForRecycle]; }
-- (void)dealloc { [self resetPlayer]; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
+- (void)prepareForRecycle { [self resetPlayer]; [_lifecycle reset]; [super prepareForRecycle]; }
+- (void)dealloc { [self resetPlayer]; [_lifecycle reset]; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 @end

@@ -149,7 +149,7 @@ export function Watch({ source, back }: { source: Source; back: () => void }) {
 | `hiddenControls`, `autoHideMs` | Hide named controls and change the auto-hide delay |
 | `watermark` | Overlay a React node. A watermark alone cannot prevent capture. |
 | `fullscreen`, `onFullscreenChange` | The app controls layout, orientation, navigation, and system bars |
-| `onBack`, `onPictureInPicture` | Optional host actions. The PiP button requires your own native PiP implementation. |
+| `onBack`, `onPictureInPicture` | Optional host actions. A custom PiP callback overrides the built-in entry action. |
 | `onPlayback` | Receives state, position, duration, error code, and optional buffered time and tracks |
 
 **Gestures** — Tap to show or hide controls. Double-tap either side to skip ten seconds. Swipe vertically on the left to dim the video or on the right to change player volume. Both adjustments stay within the player. Pinch to switch between fit and fill. Tap a locked screen to reveal the unlock button.
@@ -178,6 +178,77 @@ export function CustomPlayer({ source }: { source: Source }) {
 ```
 
 `seekTo` accepts nonnegative seconds. `setSpeed` accepts 0.25 through 3. The built-in menu offers eight presets up to 2×. Use `onPlayback` for observed playback state, including buffering and completion.
+
+## Picture in picture and background playback
+
+These features are opt-in. A player pauses in the background by default. Keep the same player mounted when the window changes size. Dismissing the screen or killing the process ends playback.
+
+```tsx
+import React, { useState } from 'react';
+import { Platform, View } from 'react-native';
+import { VidFlowPlayer, useVidFlowPlayer, type Source } from '@dhruv_codess/react-native-vidflow';
+
+export function Movie({ source }: { source: Source }) {
+  const player = useVidFlowPlayer();
+  const [full, setFull] = useState(false);
+  const [pip, setPip] = useState(false);
+  const expanded = full || (Platform.OS === 'android' && pip);
+
+  return (
+    <View style={{ flex: 1 }}>
+      <VidFlowPlayer
+        source={source}
+        player={player}
+        controls
+        title="Above the Clouds"
+        pictureInPicture={{ enabled: true, autoEnter: true }}
+        backgroundPlayback={{ enabled: true, showNotification: true }}
+        fullscreen={full}
+        fullscreenOptions={{ autoRotate: true, immersive: true, orientation: 'auto' }}
+        onFullscreenChange={setFull}
+        onPipChange={setPip}
+        onLifecycleError={code => console.warn(code)}
+        style={expanded ? { flex: 1 } : { width: '100%', aspectRatio: 16 / 9 }}
+      />
+    </View>
+  );
+}
+```
+
+- **PiP** — Enable the built-in button with `pictureInPicture.enabled`. Set `autoEnter` to request PiP when leaving active playback. The OS can deny entry. `onPipChange` reports native transitions. Use `onPictureInPicture` only to override the built-in action.
+- **Background audio** — Enable `backgroundPlayback.enabled` for playback outside PiP. Android requires a visible media notification for its foreground service even if `showNotification` is false. On iOS, false disables VidFlow’s Now Playing metadata and remote command registration. Keep one active player per app for system controls.
+- **Fullscreen** — The parent owns layout and navigation. `autoRotate` requests fullscreen on a landscape transition and exits on a portrait transition. Use `orientation: 'portrait'` or `'landscape'` to request a fixed orientation while fullscreen. `'auto'` leaves the orientation policy with the host. The OS can override requests on tablets and in multi-window mode. Immersive mode requests hidden system bars on Android and a hidden status bar on iOS.
+- **Interruption handling** — Media3 handles Android audio focus. iOS uses a shared playback audio session for background audio or PiP. Interruption recovery follows system resume permission. Headphone disconnection pauses playback. Coordinate audio session ownership with other media libraries.
+
+### Android host setup
+
+Use a ComponentActivity-based host such as ReactActivity. In your application's AndroidManifest.xml, merge these attributes into the existing player activity, preserving its other configChanges entries.
+
+```xml
+<activity
+  android:name=".MainActivity"
+  android:supportsPictureInPicture="true"
+  android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode" />
+```
+
+Android PiP requires API 26+ and device support. Android 12+ supports system auto-entry. Earlier supported releases use the activity leave hint. Android puts the entire activity in PiP. While active, hide surrounding navigation and other content and give the player all available space. The library declares its private media playback foreground service and permissions. Review [Android PiP](https://developer.android.com/develop/ui/views/picture-in-picture) and [Media3 background playback](https://developer.android.com/media/media3/session/background-playback) before release.
+
+### iOS host setup
+
+Enable **Background Modes → Audio, AirPlay, and Picture in Picture** in Xcode. In Info.plist include `audio` under `UIBackgroundModes` and declare all supported interface orientations. Native controls use AVPlayerViewController. The custom overlay uses AVPictureInPictureController with AVPlayerLayer on supported devices. See [Apple’s PiP guide](https://developer.apple.com/documentation/avkit/adopting-picture-in-picture-in-a-custom-player).
+
+For orientation locking, import `DhruvVidFlow` and integrate this method in your AppDelegate, respecting any existing app orientation restrictions.
+
+```swift
+func application(_ application: UIApplication,
+  supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+  VFPlayback.orientationMask()
+}
+```
+
+### Device checks
+
+Use the example switches to test each policy separately. Start playback, press Home, restore PiP, dismiss PiP, switch apps with audio enabled, and pause from the lock screen and a headset. Repeat with the switches off. Check audio interruption recovery, both rotations, manual fullscreen exit, and teardown. Confirm the notification disappears and the original orientation returns after closing the player. Repeat with offline and protected media on actual devices.
 
 ## Offline playback
 
@@ -269,7 +340,7 @@ Keep provider secrets on your backend. Never log the full source or put license 
 | Native component or module missing | Enable the New Architecture, install the peers, reinstall pods on iOS, then rebuild the native app. |
 | No controls | Pass `controls` and give the player a visible width and height or aspect ratio. |
 | Only Auto is available | Check whether the manifest advertises supported video variants. |
-| Fullscreen or PiP button missing | Provide the corresponding callback and host implementation. |
+| Fullscreen or PiP button missing | Enable the overlay, supply `onFullscreenChange` for fullscreen and set `pictureInPicture.enabled` for PiP. Check the host settings below. |
 | Offline playback fails | Verify the ID, completed status, local storage, and license entitlement. |
 
 ## Run the example and tests
@@ -290,4 +361,3 @@ In another terminal, run `npm run android` from `example`. For iOS, run `bundle 
 ## License
 
 [MIT](./LICENSE) © Dhruv Verma. Media, DRM services, and third-party dependencies retain their own licensing terms.
-

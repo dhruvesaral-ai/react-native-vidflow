@@ -15,7 +15,8 @@ react {
 }
 dependencies {
     implementation 'com.facebook.react:react-android'
-    ['exoplayer','exoplayer-dash','exoplayer-hls','ui','database','datasource'].each {
+    implementation 'androidx.activity:activity:1.10.1'
+    ['exoplayer','exoplayer-dash','exoplayer-hls','ui','database','datasource','session'].each {
         implementation "androidx.media3:media3-$it:1.8.0"
     }
 }

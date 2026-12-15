@@ -5,6 +5,9 @@ import codegenNativeComponent from 'react-native/Libraries/Utilities/codegenNati
 interface NativeProps extends ViewProps {
   configuration: string;
   preferences: string;
+  lifecycle: string;
+  pipRequest: string;
+  onLifecycle?: DirectEventHandler<Readonly<{event: string; value: string}>>;
   paused: boolean;
   speed: Double;
   controls: boolean;

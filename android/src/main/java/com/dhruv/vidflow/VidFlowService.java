@@ -85,10 +85,10 @@ public final class VidFlowService extends DownloadService {
             this,android.R.drawable.stat_sys_download,null,null,rows,unmet);
     }
 
-    static MediaSource offline(Download row) {
+    static MediaSource offline(Download row,String title) {
         if (row==null || row.state!=Download.STATE_COMPLETED) throw new IllegalArgumentException();
         DownloadRequest req=row.request;
-        MediaItem.Builder item=req.toMediaItem().buildUpon();
+        MediaItem.Builder item=req.toMediaItem().buildUpon().setMediaMetadata(new MediaMetadata.Builder().setTitle(title).build());
         if (req.keySetId!=null) {
             item.setDrmConfiguration(new MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
                 .setKeySetId(req.keySetId).build());

@@ -4,6 +4,7 @@ import {
   Platform,
   BackHandler,
   StatusBar,
+  Switch,
   ScrollView,
   Text,
   TextInput,
@@ -24,6 +25,18 @@ import {
 export default function App() {
   const player = useVidFlowPlayer();
   const [full, fullscreen] = useState(false);
+  const [inPip, setInPip] = useState(false);
+  const [pip, setPip] = useState(false);
+  const [automatic, setAutomatic] = useState(false);
+  const [audio, setAudio] = useState(false);
+  const [rotate, setRotate] = useState(false);
+  const expanded = full || (Platform.OS === 'android' && inPip);
+  const setting = (label: string, value: boolean, change: (v: boolean) => void) => (
+    <View style={[s.row, {alignItems: 'center', justifyContent: 'space-between'}]}>
+      <Text style={s.label}>{label}</Text>
+      <Switch accessibilityLabel={label} value={value} onValueChange={change} />
+    </View>
+  );
   React.useEffect(() => {
     if (!full) return;
     const back = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -63,14 +76,19 @@ export default function App() {
   const pos = event?.position || 0;
   return (
     <SafeAreaProvider>
-      <SafeAreaView style={s.page} edges={full ? [] : ['top', 'bottom']}>
-        <StatusBar hidden={full} barStyle="light-content" />
-        <View style={full ? s.full : s.screen}>
+      <SafeAreaView style={s.page} edges={expanded ? [] : ['top', 'bottom']}>
+        <StatusBar hidden={expanded} barStyle="light-content" />
+        <View style={expanded ? s.full : s.screen}>
           {source ? (
             <VidFlowPlayer
               controls
               title={source.type === 'offline' ? 'Offline video' : 'VidFlow'}
               fullscreen={full}
+              pictureInPicture={{enabled: pip, autoEnter: automatic}}
+              backgroundPlayback={{enabled: audio}}
+              fullscreenOptions={{autoRotate: rotate, immersive: true, orientation: 'auto'}}
+              onPipChange={setInPip}
+              onLifecycleError={setMessage}
               onFullscreenChange={fullscreen}
               onBack={() => {
                 setSource(undefined);
@@ -86,12 +104,16 @@ export default function App() {
             <Text style={s.label}>Load an HTTPS stream to begin</Text>
           )}
         </View>
-        {!full && (
+        {!expanded && (
           <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
             <Text style={s.small}>
               {event?.error || event?.state || 'Idle'} {Math.floor(pos)}s /{' '}
               {Math.floor(event?.duration || 0)}s
             </Text>
+            {setting('Picture in picture', pip, setPip)}
+            {pip && setting('Enter PiP on Home', automatic, setAutomatic)}
+            {setting('Background audio', audio, setAudio)}
+            {setting('Fullscreen on rotation', rotate, setRotate)}
             <Text style={s.small}>Stream source</Text>
             <TextInput
               value={uri}

@@ -19,6 +19,12 @@ public final class VidFlowManager extends SimpleViewManager<VidFlowView>
     public void setSpeed(VidFlowView v, double speed) { v.player.setPlaybackSpeed(speed > 0 ? (float)speed : 1f); }
     @ReactProp(name="preferences")
     public void setPreferences(VidFlowView v,String json) { v.configure(json); }
+    @ReactProp(name="lifecycle")
+    public void setLifecycle(VidFlowView v,String json) { v.lifecycle.configure(json); }
+    @ReactProp(name="pipRequest")
+    public void setPipRequest(VidFlowView v,String ticket) {
+        if (ticket!=null && !ticket.isEmpty()) v.post(v.lifecycle::enter);
+    }
     @ReactProp(name="controls")
     public void setControls(VidFlowView v, boolean show) { v.setUseController(show); }
     @ReactProp(name="seekRequest")
@@ -27,7 +33,10 @@ public final class VidFlowManager extends SimpleViewManager<VidFlowView>
             v.player.seekTo((long)(Double.parseDouble(request.split(":")[1])*1000));
     }
     public Map<String,Object> getExportedCustomDirectEventTypeConstants() {
-        return Collections.singletonMap("topPlayback", Collections.singletonMap("registrationName","onPlayback"));
+        Map<String,Object> events=new HashMap<>();
+        events.put("topPlayback", Collections.singletonMap("registrationName","onPlayback"));
+        events.put("topLifecycle", Collections.singletonMap("registrationName","onLifecycle"));
+        return events;
     }
     public void onDropViewInstance(VidFlowView v) { v.dispose(); super.onDropViewInstance(v); }
 }
