@@ -157,8 +157,8 @@ export function pickRandomPosition(
     const rx = Math.max(0, Math.min(1, rng()));
     const ry = Math.max(0, Math.min(1, rng()));
     candidate = {
-      x: Math.round(bounds.left + rx * maxX),
-      y: Math.round(bounds.top + ry * maxY),
+      x: Math.floor(bounds.left + rx * maxX),
+      y: Math.floor(bounds.top + ry * maxY),
     };
     if (!previous || Math.hypot(candidate.x - previous.x, candidate.y - previous.y) >= minShift) {
       break;

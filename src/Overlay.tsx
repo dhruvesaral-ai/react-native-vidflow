@@ -12,6 +12,8 @@ import {
   View,
 } from 'react-native';
 import { Icon, IconName, IconRenderer, palette, PlayerTheme, Shade } from './appearance';
+import { LiveIndicator } from './components/LiveIndicator';
+import { ThumbnailPreview } from './components/ThumbnailPreview';
 import {
   chaptersFor,
   clamp,
@@ -22,7 +24,16 @@ import {
   resolutions,
   speeds,
 } from './playback';
-import type { useVidFlowPlayer } from './index';
+import type {
+  ExternalSubtitleTrack,
+  LiveConfig,
+  LiveState,
+  LoopRange,
+  PlayerSlotRenderers,
+  ResolvedThumbnail,
+  ThumbnailsConfig,
+} from './types/phase6';
+import type { useVidFlowPlayer } from './hooks/useVidFlowPlayer';
 
 export type Panel =
   | 'settings'
@@ -60,6 +71,33 @@ type Props = ControlConfig & {
   options: Options;
   update: (patch: Partial<Options>) => void;
   retry: () => void;
+  onSeek?: (from: number, to: number) => void;
+  onControlsVisibilityChange?: (visible: boolean) => void;
+  thumbnails?: ThumbnailsConfig;
+  scrubThumbnail?: ResolvedThumbnail | null;
+  scrubLoading?: boolean;
+  onScrubThumbnail?: (time: number) => void;
+  loopRange?: LoopRange;
+  loopCount?: number;
+  live?: LiveState;
+  liveConfig?: LiveConfig;
+  onGoLive?: () => void;
+  playlistControls?: {
+    hasPrevious: boolean;
+    hasNext: boolean;
+    onPrevious: () => void;
+    onNext: () => void;
+    onOpenPlaylist: () => void;
+  };
+  castingButton?: {
+    show: boolean;
+    connected: boolean;
+    onPress: () => void;
+  };
+  externalSubtitles?: ExternalSubtitleTrack[];
+  selectedExternalSubtitleId?: string;
+  onSelectExternalSubtitle?: (id: string) => void;
+  slots?: PlayerSlotRenderers;
   preview?: {
     panel?: Panel;
     feedback?: Feedback;
@@ -149,6 +187,7 @@ export function Overlay(p: Props) {
   const [panel, open] = useState<Panel | undefined>(preview?.panel);
   const [feedback, setFeedback] = useState<Feedback | undefined>(preview?.feedback);
   const [seek, setSeek] = useState<number | undefined>(preview?.seek);
+  const [seekX, setSeekX] = useState<number>(0);
   const [gestures, enable] = useState(true);
   const [reduce, motion] = useState(true);
   const [reading, reader] = useState(false);
@@ -180,7 +219,9 @@ export function Overlay(p: Props) {
   const ready = visible && !locked && !panel && !feedback;
   const reset = () => wake((v) => v + 1);
   const go = (at: number) => {
-    player.seekTo(clamp(at, duration));
+    const target = clamp(at, duration);
+    p.onSeek?.(e.position, target);
+    player.seekTo(target);
     reset();
   };
   const toggle = () => {
@@ -238,6 +279,9 @@ export function Overlay(p: Props) {
   useEffect(() => {
     if ((finished || error || player.paused) && !locked) show(true);
   }, [finished, error, player.paused, locked]);
+  useEffect(() => {
+    p.onControlsVisibilityChange?.(visible && !panel && !locked && !feedback);
+  }, [visible, panel, locked, feedback, p.onControlsVisibilityChange]);
   useEffect(() => {
     Animated.timing(opacity, {
       toValue: visible ? 1 : 0,
@@ -386,17 +430,42 @@ export function Overlay(p: Props) {
           action: () => update({ quality: q }),
         }));
       case 'audio':
-      case 'subtitles': {
-        const k = panel;
-        return (
-          k === 'audio'
-            ? [{ id: 'auto', label: 'Default' }, ...audio]
-            : [{ id: 'off', label: 'Off' }, ...subs]
-        ).map((a) => ({
+        return [{ id: 'auto', label: 'Default' }, ...audio].map((a) => ({
           label: a.label,
-          selected: o[k] === a.id,
-          action: () => update({ [k]: a.id }),
+          selected: o.audio === a.id,
+          action: () => update({ audio: a.id }),
         }));
+      case 'subtitles': {
+        const ext = (p.externalSubtitles || []).map((t) => ({
+          id: 'ext:' + t.id,
+          label: t.title || t.language,
+          selected: p.selectedExternalSubtitleId === t.id,
+          action: () => {
+            p.onSelectExternalSubtitle?.(t.id);
+            update({ subtitles: 'off' });
+          },
+        }));
+        const native = subs.map((a) => ({
+          id: a.id,
+          label: a.label,
+          selected: !p.selectedExternalSubtitleId && o.subtitles === a.id,
+          action: () => {
+            p.onSelectExternalSubtitle?.('');
+            update({ subtitles: a.id });
+          },
+        }));
+        return [
+          {
+            label: 'Off',
+            selected: !p.selectedExternalSubtitleId && o.subtitles === 'off',
+            action: () => {
+              p.onSelectExternalSubtitle?.('');
+              update({ subtitles: 'off' });
+            },
+          },
+          ...ext,
+          ...native,
+        ];
       }
       case 'fit':
         return ['fit', 'fill'].map((v) => ({
@@ -634,6 +703,21 @@ export function Overlay(p: Props) {
               >
                 {p.title}
               </Text>
+              <LiveIndicator
+                live={p.live}
+                showIndicator={p.liveConfig?.showLiveIndicator !== false}
+                showGoLive={p.liveConfig?.showGoLiveButton !== false}
+                onGoLive={p.onGoLive}
+                theme={p.theme}
+              />
+              {p.castingButton?.show &&
+                btn(
+                  'cast',
+                  p.castingButton.connected ? 'Disconnect cast' : 'Cast',
+                  p.castingButton.onPress
+                )}
+              {p.playlistControls &&
+                btn('playlist', 'Playlist', p.playlistControls.onOpenPlaylist)}
               {p.onPictureInPicture &&
                 w >= 350 &&
                 btn('pip', 'Picture in picture', p.onPictureInPicture)}
@@ -652,6 +736,9 @@ export function Overlay(p: Props) {
                   <Text style={timeStyle}>
                     {clock(position)}
                     <Text style={{ color: t.secondary }}> / {clock(duration)}</Text>
+                    {p.loopCount && p.loopCount > 0 ? (
+                      <Text style={{ color: t.accent }}>  ↻ {p.loopCount}</Text>
+                    ) : null}
                   </Text>
                   {!!current && wide && (
                     <Tap
@@ -697,8 +784,18 @@ export function Overlay(p: Props) {
                     go(position + (a.nativeEvent.actionName === 'increment' ? 10 : -10))
                   }
                   onStartShouldSetResponder={() => duration > 0}
-                  onResponderGrant={(ev) => setSeek(seekAt(ev))}
-                  onResponderMove={(ev) => setSeek(seekAt(ev))}
+                  onResponderGrant={(ev) => {
+                    const t = seekAt(ev);
+                    setSeek(t);
+                    setSeekX(pad + (inset?.left || 0) + 8 + ev.nativeEvent.locationX);
+                    p.onScrubThumbnail?.(t);
+                  }}
+                  onResponderMove={(ev) => {
+                    const t = seekAt(ev);
+                    setSeek(t);
+                    setSeekX(pad + (inset?.left || 0) + 8 + ev.nativeEvent.locationX);
+                    p.onScrubThumbnail?.(t);
+                  }}
                   onResponderRelease={(ev) => {
                     go(seekAt(ev));
                     setSeek(undefined);
@@ -730,6 +827,45 @@ export function Overlay(p: Props) {
                         },
                       ]}
                     />
+                    {p.loopRange && duration > 0 && (
+                      <>
+                        <View
+                          style={{
+                            position: 'absolute',
+                            top: -1,
+                            height: 6,
+                            borderRadius: 3,
+                            left: ((clamp(p.loopRange.start, duration) / duration) * 100 + '%') as any,
+                            width:
+                              ((Math.max(0, clamp(p.loopRange.end, duration) - clamp(p.loopRange.start, duration)) /
+                                duration) *
+                                100 +
+                                '%') as any,
+                            backgroundColor: 'rgba(59, 130, 246, 0.5)',
+                          }}
+                        />
+                        <View
+                          style={{
+                            position: 'absolute',
+                            top: -3,
+                            width: 3,
+                            height: 10,
+                            backgroundColor: '#FFFFFF',
+                            left: ((clamp(p.loopRange.start, duration) / duration) * 100 + '%') as any,
+                          }}
+                        />
+                        <View
+                          style={{
+                            position: 'absolute',
+                            top: -3,
+                            width: 3,
+                            height: 10,
+                            backgroundColor: '#FFFFFF',
+                            left: ((clamp(p.loopRange.end, duration) / duration) * 100 + '%') as any,
+                          }}
+                        />
+                      </>
+                    )}
                     {chapters
                       .filter((c) => c.time > 0)
                       .map((c) => (
@@ -790,22 +926,30 @@ export function Overlay(p: Props) {
               style={[fill, center, { bottom: small ? 30 : wide ? 52 : 10 }]}
               pointerEvents="box-none"
             >
-              <View pointerEvents="box-none" style={[row, { gap: wide ? 66 : w < 320 ? 12 : 32 }]}>
+              <View pointerEvents="box-none" style={[row, { gap: wide ? 44 : w < 320 ? 8 : 24 }]}>
+                {p.playlistControls?.hasPrevious &&
+                  btn('prevTrack', 'Previous video', p.playlistControls.onPrevious, small ? 22 : 26)}
                 {!finished && skip(true)}
-                <Tap
-                  label={finished ? 'Replay' : player.paused ? 'Play' : 'Pause'}
-                  t={t}
-                  onPress={toggle}
-                  width={centerSize}
-                  style={{
-                    height: centerSize,
-                    borderRadius: centerSize / 2,
-                    backgroundColor: t.veil,
-                  }}
-                >
-                  {icon(finished ? 'replay' : player.paused ? 'play' : 'pause', small ? 32 : 44)}
-                </Tap>
+                {finished && p.slots?.renderReplay ? (
+                  p.slots.renderReplay({ replay: toggle })
+                ) : (
+                  <Tap
+                    label={finished ? 'Replay' : player.paused ? 'Play' : 'Pause'}
+                    t={t}
+                    onPress={toggle}
+                    width={centerSize}
+                    style={{
+                      height: centerSize,
+                      borderRadius: centerSize / 2,
+                      backgroundColor: t.veil,
+                    }}
+                  >
+                    {icon(finished ? 'replay' : player.paused ? 'play' : 'pause', small ? 32 : 44)}
+                  </Tap>
+                )}
                 {!finished && skip(false)}
+                {p.playlistControls?.hasNext &&
+                  btn('nextTrack', 'Next video', p.playlistControls.onNext, small ? 22 : 26)}
               </View>
             </View>
           )}
@@ -813,24 +957,34 @@ export function Overlay(p: Props) {
       )}
       {!panel && !locked && busy && (
         <View pointerEvents="none" style={[fill, center]}>
-          <ActivityIndicator size="large" color={t.accent} />
+          {e.state === 'loading' && p.slots?.renderLoading ? (
+            p.slots.renderLoading()
+          ) : e.state === 'buffering' && p.slots?.renderBuffering ? (
+            p.slots.renderBuffering()
+          ) : (
+            <ActivityIndicator size="large" color={t.accent} />
+          )}
         </View>
       )}
       {!panel && !locked && error && (
-        <View style={[fill, center, { top: 44 + (inset?.top || 0), gap: 6 }]}>
-          {icon(network ? 'network' : 'replay', 26)}
-          <Text style={[font, { fontWeight: '600' }]}>
-            {network ? 'Connection lost' : 'Couldn’t play video'}
-          </Text>
-          <Tap
-            t={t}
-            label="Retry"
-            onPress={p.retry}
-            style={{ paddingHorizontal: 22, backgroundColor: t.accent, borderRadius: 22 }}
-          >
-            <Text style={[font, { fontWeight: '700' }]}>Retry</Text>
-          </Tap>
-        </View>
+        p.slots?.renderError ? (
+          <View style={[fill, center]}>{p.slots.renderError({ error: e.error, retry: p.retry })}</View>
+        ) : (
+          <View style={[fill, center, { top: 44 + (inset?.top || 0), gap: 6 }]}>
+            {icon(network ? 'network' : 'replay', 26)}
+            <Text style={[font, { fontWeight: '600' }]}>
+              {network ? 'Connection lost' : 'Couldn’t play video'}
+            </Text>
+            <Tap
+              t={t}
+              label="Retry"
+              onPress={p.retry}
+              style={{ paddingHorizontal: 22, backgroundColor: t.accent, borderRadius: 22 }}
+            >
+              <Text style={[font, { fontWeight: '700' }]}>Retry</Text>
+            </Tap>
+          </View>
+        )
       )}
       {locked && visible && (
         <View pointerEvents="box-none" style={[fill, center]}>
@@ -896,19 +1050,33 @@ export function Overlay(p: Props) {
           </View>
         </Animated.View>
       )}
-      {seek !== undefined && (
-        <View pointerEvents="none" style={[fill, center]}>
-          <View
-            style={[
-              center,
-              { backgroundColor: t.chip, padding: 14, borderRadius: t.radius, gap: 5 },
-            ]}
-          >
-            <Text style={[timeStyle, { fontWeight: '600', fontSize: 20 }]}>{clock(seek)}</Text>
-            {!!current && <Text style={font}>{current.title}</Text>}
+      {seek !== undefined &&
+        (p.thumbnails?.enabled ? (
+          <ThumbnailPreview
+            config={p.thumbnails}
+            time={seek}
+            pointerX={seekX}
+            containerWidth={w}
+            bottomOffset={(inset?.bottom || 0) + (wide ? 96 : 64)}
+            insets={inset}
+            thumbnail={p.scrubThumbnail ?? null}
+            loading={!!p.scrubLoading}
+            chapter={current}
+            theme={p.theme}
+          />
+        ) : (
+          <View pointerEvents="none" style={[fill, center]}>
+            <View
+              style={[
+                center,
+                { backgroundColor: t.chip, padding: 14, borderRadius: t.radius, gap: 5 },
+              ]}
+            >
+              <Text style={[timeStyle, { fontWeight: '600', fontSize: 20 }]}>{clock(seek)}</Text>
+              {!!current && <Text style={font}>{current.title}</Text>}
+            </View>
           </View>
-        </View>
-      )}
+        ))}
       {sheet &&
         (preview ? (
           sheet

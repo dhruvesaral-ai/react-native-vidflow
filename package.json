@@ -5,7 +5,7 @@
   "author": "Dhruv Verma",
   "license": "MIT",
   "publishConfig": { "access": "public", "tag": "beta" },
-  "files": ["src", "android/src/main", "android/build.gradle", "ios", "DhruvVidFlow.podspec", "LICENSE", "README.md", "docs/previews/*.webp"],
+  "files": ["src", "android/src/main", "android/build.gradle", "ios", "DhruvVidFlow.podspec", "LICENSE", "README.md", "docs/*.md", "docs/previews/*.webp"],
   "main": "src/index.tsx",
   "types": "src/index.tsx",
   "react-native": "src/index.tsx",

@@ -1,5 +1,16 @@
 export type Chapter = { time: number; title: string };
-export type Track = { id: string; label: string };
+export type Track = {
+  id: string;
+  label: string;
+  language?: string;
+  codec?: string;
+  bitrate?: number;
+  channelCount?: number;
+  sampleRate?: number;
+  selected?: boolean;
+  isDefault?: boolean;
+  role?: string;
+};
 export type Tracks = { heights: number[]; audio: Track[]; subtitles: Track[] };
 export type Playback = {
   state: string;
@@ -8,6 +19,20 @@ export type Playback = {
   error: string;
   buffered?: number;
   tracks?: Tracks;
+  live?: {
+    isLive: boolean;
+    seekableStart: number;
+    seekableEnd: number;
+    latencyMs: number | null;
+    atLiveEdge: boolean;
+  };
+  stats?: {
+    startupLatencyMs: number | null;
+    averageBitrate: number | null;
+    currentWidth: number | null;
+    currentHeight: number | null;
+    droppedFrames: number | null;
+  };
 };
 export const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 export const clamp = (n: number, max = 1) => Math.max(0, Math.min(max, Number.isFinite(n) ? n : 0));

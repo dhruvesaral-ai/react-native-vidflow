@@ -6,104 +6,212 @@ import androidx.media3.ui.PlayerView;
 import com.facebook.react.bridge.*;
 import com.facebook.react.uimanager.*;
 import com.facebook.react.uimanager.events.Event;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.Collections;
 import org.json.*;
 
 final class VidFlowView extends PlayerView implements LifecycleEventListener, Player.Listener {
-    final ExoPlayer player;
+    ExoPlayer player;
     private final ThemedReactContext context;
     boolean paused = true;
     private boolean disposed, syncing;
     final VidFlowLifecycle lifecycle;
     final VidFlowSecurity security;
+    private final VidFlowBuffer buffer = new VidFlowBuffer();
+    private final VidFlowAnalyticsNative analytics = new VidFlowAnalyticsNative();
+    private final VidFlowNetwork network;
+    private final VidFlowLoop loop;
+    private final VidFlowFrames frames;
+
+    private JSONObject prefs = new JSONObject();
+    private String lastTracks = "";
+    private String lastConfigRaw = "";
+    private String lastRepeatRaw = "";
+    private String currentMediaUri = "";
+    private boolean currentIsDrm;
+    private float currentSpeed = 1f;
+    private int progressIntervalMs = 1000;
+    private int generation;
+    private String lastCommandTicket = "";
+
     private final Runnable tick = new Runnable() {
         public void run() {
-            if (!disposed && player.isPlaying()) { emit("playing",""); postDelayed(this,1000); }
+            if (!disposed && player != null && player.isPlaying()) {
+                loop.checkFallback(player);
+                emit("playing", "");
+                postDelayed(this, progressIntervalMs);
+            }
         }
     };
 
     VidFlowView(ThemedReactContext c) {
         super(c);
         context = c;
-        player = new ExoPlayer.Builder(c).build();
-        lifecycle=new VidFlowLifecycle(this,c);
-        security=new VidFlowSecurity(this,c);
-        player.setAudioAttributes(AudioAttributes.DEFAULT, true);
-        player.setHandleAudioBecomingNoisy(true);
+        network = new VidFlowNetwork(this, c);
+        loop = new VidFlowLoop(this);
+        frames = new VidFlowFrames(this, c);
+        lifecycle = new VidFlowLifecycle(this, c);
+        security = new VidFlowSecurity(this, c);
         setUseController(false);
-        setPlayer(player);
-        player.addListener(this);
+        buildPlayer(0);
         c.addLifecycleEventListener(this);
     }
 
-    private JSONObject prefs = new JSONObject();
-    private String tracks = "";
-    private int generation;
+    private void buildPlayer(long restorePositionMs) {
+        if (player != null) {
+            loop.cancelMessage();
+            player.removeListener(this);
+            player.removeAnalyticsListener(analytics);
+            setPlayer(null);
+            player.release();
+        }
+        player = new ExoPlayer.Builder(context)
+            .setLoadControl(buffer.buildLoadControl())
+            .build();
+        player.setAudioAttributes(AudioAttributes.DEFAULT, true);
+        player.setHandleAudioBecomingNoisy(true);
+        player.setPlaybackSpeed(currentSpeed);
+        player.addListener(this);
+        player.addAnalyticsListener(analytics);
+        setPlayer(player);
+        if (restorePositionMs > 0) {
+            player.seekTo(restorePositionMs);
+        }
+    }
+
+    void setBufferConfig(String raw) {
+        if (disposed) return;
+        if (!buffer.configure(raw)) return;
+        long restorePos = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
+        buildPlayer(restorePos);
+        if (!lastConfigRaw.isEmpty()) {
+            loadInternal(lastConfigRaw, restorePos);
+        }
+        loop.configure(player, lastRepeatRaw);
+        VidFlowTracks.apply(player, prefs);
+        sync();
+    }
+
+    void setRepeatConfig(String raw) {
+        lastRepeatRaw = raw == null ? "" : raw;
+        loop.configure(player, lastRepeatRaw);
+    }
+
+    void setPreloadConfiguration(String raw) {
+        if (disposed || raw == null || raw.isEmpty()) return;
+        try {
+            JSONObject cfg = new JSONObject(raw);
+            if ("offline".equals(cfg.optString("type")) || cfg.has("license")) return;
+            String uri = cfg.optString("uri", "");
+            if (!uri.startsWith("https://")) return;
+            VidFlowDownloads.worker.execute(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(uri).openConnection();
+                    conn.setRequestMethod("HEAD");
+                    conn.setConnectTimeout(4000);
+                    conn.setReadTimeout(4000);
+                    conn.getResponseCode();
+                } catch (Exception ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            });
+        } catch (JSONException ignored) {}
+    }
+
+    void setSpeed(double speed) {
+        currentSpeed = speed > 0 ? (float) speed : 1f;
+        if (player != null) player.setPlaybackSpeed(currentSpeed);
+    }
+
+    void seekSeconds(double seconds) {
+        if (player != null && seconds >= 0) {
+            player.seekTo((long) (seconds * 1000));
+            loop.scheduleBoundary(player);
+        }
+    }
+
+    void runCommand(String raw) {
+        if (disposed || raw == null || raw.isEmpty() || raw.equals(lastCommandTicket)) return;
+        lastCommandTicket = raw;
+        String[] parts = raw.split(":", 3);
+        if (parts.length < 2) return;
+        String cmd = parts[1];
+        String arg = parts.length >= 3 ? parts[2] : "";
+        if ("seekToLiveEdge".equals(cmd)) {
+            VidFlowLive.seekToLiveEdge(player);
+        } else if ("stop".equals(cmd)) {
+            paused = true;
+            if (player != null) {
+                player.stop();
+                player.clearMediaItems();
+            }
+        } else if ("extractFrame".equals(cmd)) {
+            try {
+                frames.extract(currentMediaUri, currentIsDrm, Double.parseDouble(arg));
+            } catch (NumberFormatException ignored) {}
+        } else if ("exitPip".equals(cmd)) {
+            phase6Event("unsupported", "exitPip");
+        }
+    }
 
     void configure(String json) {
         try {
-            JSONObject next = new JSONObject(json==null?"{}":json);
-            boolean change = !next.optString("audio").equals(prefs.optString("audio")) ||
-                !next.optString("subtitles").equals(prefs.optString("subtitles")) ||
-                next.optInt("quality")!=prefs.optInt("quality");
-            prefs=next;
-            player.setVolume((float)prefs.optDouble("volume",1));
-            setResizeMode("fill".equals(prefs.optString("fit")) ?
-                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM :
-                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
-            if (change) selectTracks();
-        } catch(JSONException ignored) { }
-    }
-
-    private void selectTracks() {
-        int max=prefs.optInt("quality");
-        String audio=prefs.optString("audio","auto"),sub=prefs.optString("subtitles","off");
-        TrackSelectionParameters.Builder b=player.getTrackSelectionParameters().buildUpon()
-            .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT,"off".equals(sub))
-            .setMaxVideoSize(Integer.MAX_VALUE,max>0?max:Integer.MAX_VALUE);
-        int groupIndex=0;
-        for(Tracks.Group g:player.getCurrentTracks().getGroups()){
-            for(int i=0;i<g.length;i++){
-                String id=groupIndex+":"+i;
-                if(g.isTrackSupported(i)&&((g.getType()==C.TRACK_TYPE_AUDIO&&audio.equals(id))||
-                    (g.getType()==C.TRACK_TYPE_TEXT&&sub.equals(id)))){
-                    b.setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(),i));
-                }
-            }
-            groupIndex++;
-        }
-        player.setTrackSelectionParameters(b.build());
+            JSONObject next = new JSONObject(json == null ? "{}" : json);
+            boolean change = !next.optString("audio").equals(prefs.optString("audio"))
+                || !next.optString("subtitles").equals(prefs.optString("subtitles"))
+                || !next.optString("preferredAudioLanguage").equals(prefs.optString("preferredAudioLanguage"))
+                || next.optInt("quality") != prefs.optInt("quality")
+                || next.optInt("minHeight") != prefs.optInt("minHeight")
+                || next.optInt("maxBitrate") != prefs.optInt("maxBitrate")
+                || next.optBoolean("muted") != prefs.optBoolean("muted")
+                || Double.compare(next.optDouble("volume", 1), prefs.optDouble("volume", 1)) != 0;
+            prefs = next;
+            progressIntervalMs = Math.max(250, Math.min(10000, prefs.optInt("progressIntervalMs", 1000)));
+            setResizeMode("fill".equals(prefs.optString("fit"))
+                ? androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                : androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+            if (change) VidFlowTracks.apply(player, prefs);
+        } catch (JSONException ignored) {}
     }
 
     @Override public void onTracksChanged(Tracks groups) {
-        JSONArray heights=new JSONArray(),audio=new JSONArray(),subs=new JSONArray();
-        int groupIndex=0;
-        try {
-            for(Tracks.Group g:groups.getGroups()){
-                for(int i=0;i<g.length;i++){
-                    if(!g.isTrackSupported(i))continue;
-                    Format f=g.getTrackFormat(i);
-                    if(g.getType()==C.TRACK_TYPE_VIDEO && f.height>0) heights.put(f.height);
-                    if(g.getType()!=C.TRACK_TYPE_AUDIO && g.getType()!=C.TRACK_TYPE_TEXT)continue;
-                    JSONArray list=g.getType()==C.TRACK_TYPE_AUDIO?audio:subs;
-                    String label=f.label;
-                    if(label==null && f.language!=null)label=java.util.Locale.forLanguageTag(f.language).getDisplayLanguage();
-                    list.put(new JSONObject().put("id",groupIndex+":"+i)
-                        .put("label",label==null || label.isEmpty()?"Track "+(list.length()+1):label));
-                }
-                groupIndex++;
-            }
-            tracks=new JSONObject().put("heights",heights).put("audio",audio).put("subtitles",subs).toString();
-            if(player.getPlaybackState()==Player.STATE_READY)emit(player.isPlaying()?"playing":"paused","");
-        } catch(JSONException ignored) { tracks=""; }
+        String serialized = VidFlowTracks.serialize(groups);
+        if (!serialized.equals(lastTracks)) {
+            lastTracks = serialized;
+            emitTracks(serialized);
+        }
+        VidFlowTracks.apply(player, prefs);
+        if (player.getPlaybackState() == Player.STATE_READY) {
+            emit(player.isPlaying() ? "playing" : "paused", "");
+        }
     }
-    @Override public void onPositionDiscontinuity(Player.PositionInfo before,Player.PositionInfo after,int reason) {
-        if(reason==Player.DISCONTINUITY_REASON_SEEK)emit(player.isPlaying()?"playing":"paused","");
+
+    @Override public void onPositionDiscontinuity(Player.PositionInfo before, Player.PositionInfo after, int reason) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+            emit(player.isPlaying() ? "playing" : "paused", "");
+        }
+        if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
+            loop.onVideoEndRepeat(player);
+        }
     }
 
     void load(String raw) {
-        int ticket=++generation;
+        lastConfigRaw = raw == null ? "" : raw;
+        loadInternal(lastConfigRaw, 0);
+    }
+
+    private void loadInternal(String raw, long restorePositionMs) {
+        int ticket = ++generation;
+        frames.cancel();
         security.clearSessionViolations();
+        analytics.markLoadStart();
+        lastTracks = "";
+        currentMediaUri = "";
+        currentIsDrm = false;
+        if (player == null) return;
         player.stop();
         player.clearMediaItems();
         if (raw == null || raw.isEmpty()) return;
@@ -112,142 +220,197 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
             String type = config.getString("type");
             if ("offline".equals(type)) {
                 VidFlowService.instance(context);
-                String id=config.getString("videoId");
-                VidFlowDownloads.worker.execute(()->{
+                String id = config.getString("videoId");
+                VidFlowDownloads.worker.execute(() -> {
                     try {
-                        var row=VidFlowService.index.getDownload(id);
-                        VidFlowService.main.post(()->{
-                            if(disposed || ticket!=generation) return;
+                        var row = VidFlowService.index.getDownload(id);
+                        VidFlowService.main.post(() -> {
+                            if (disposed || ticket != generation || player == null) return;
                             try {
-                                player.setMediaSource(VidFlowService.offline(row,lifecycle.title()));
+                                if (row != null) {
+                                    currentMediaUri = row.request.uri.toString();
+                                    currentIsDrm = row.request.keySetId != null;
+                                }
+                                player.setMediaSource(VidFlowService.offline(row, lifecycle.title()));
                                 player.prepare();
+                                if (restorePositionMs > 0) player.seekTo(restorePositionMs);
                                 if (row != null && row.request.keySetId != null) {
                                     security.startOfflineLicenseMonitor(id, row.request.keySetId);
                                 }
+                                loop.configure(player, lastRepeatRaw);
                                 sync();
-                            } catch(RuntimeException e) { emit("error","OFFLINE_UNAVAILABLE"); }
+                            } catch (RuntimeException e) { emit("error", "OFFLINE_UNAVAILABLE"); }
                         });
-                    } catch(Exception e) {
-                        VidFlowService.main.post(()->{
-                            if(!disposed && ticket==generation) emit("error","OFFLINE_UNAVAILABLE");
+                    } catch (Exception e) {
+                        VidFlowService.main.post(() -> {
+                            if (!disposed && ticket == generation) emit("error", "OFFLINE_UNAVAILABLE");
                         });
                     }
                 });
                 return;
             }
-            MediaItem.Builder item = new MediaItem.Builder().setUri(config.getString("uri"))
+            currentMediaUri = config.getString("uri");
+            currentIsDrm = config.has("license");
+            MediaItem.Builder item = new MediaItem.Builder().setUri(currentMediaUri)
                 .setMimeType("dash".equals(type) ? MimeTypes.APPLICATION_MPD :
                     "hls".equals(type) ? MimeTypes.APPLICATION_M3U8 : MimeTypes.VIDEO_MP4);
-            if (config.has("license")) {
+            if (currentIsDrm) {
                 item.setDrmConfiguration(new MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
                     .setLicenseUri(config.getString("license")).setForceDefaultLicenseUri(true)
-                    .setLicenseRequestHeaders(Collections.singletonMap("pallycon-customdata-v2",config.getString("token")))
+                    .setLicenseRequestHeaders(Collections.singletonMap("pallycon-customdata-v2", config.getString("token")))
                     .build());
             }
             item.setMediaMetadata(new MediaMetadata.Builder().setTitle(lifecycle.title()).build());
             player.setMediaItem(item.build());
             player.prepare();
+            if (restorePositionMs > 0) player.seekTo(restorePositionMs);
+            loop.configure(player, lastRepeatRaw);
             sync();
-        } catch (JSONException | IllegalArgumentException e) { emit("error","INVALID_SOURCE"); }
+        } catch (JSONException | IllegalArgumentException e) { emit("error", "INVALID_SOURCE"); }
     }
 
     void sync() {
-        if (disposed) return;
-        syncing=true;
+        if (disposed || player == null) return;
+        syncing = true;
         try { player.setPlayWhenReady(!paused && lifecycle.shouldPlay() && security.shouldPlay()); }
-        finally { syncing=false; }
+        finally { syncing = false; }
     }
+
     void updateSurfaceVisibility() {
         android.view.View surface = getVideoSurfaceView();
         if (surface != null) {
             surface.setVisibility(security.shouldObscure() ? android.view.View.INVISIBLE : android.view.View.VISIBLE);
         }
     }
+
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         security.onAttached();
+        network.start();
     }
+
     @Override protected void onDetachedFromWindow() {
+        network.stop();
         security.onDetached();
         super.onDetachedFromWindow();
     }
-    @Override public void onPlayWhenReadyChanged(boolean play,int reason) {
-        if (disposed || syncing || paused==!play) return;
-        if (reason==Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
-            reason==Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ||
-            reason==Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY ||
-            reason==Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
-            paused=!play;
-            lifecycleEvent("transport",play?"play":"pause");
+
+    @Override public void onPlayWhenReadyChanged(boolean play, int reason) {
+        if (disposed || syncing || paused == !play) return;
+        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+            || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
+            || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+            || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+            paused = !play;
+            lifecycleEvent("transport", play ? "play" : "pause");
         }
     }
-    @Override public void onMediaItemTransition(MediaItem item,int reason) {
-        if(item!=null) lifecycle.updateTitle();
+
+    @Override public void onMediaItemTransition(MediaItem item, int reason) {
+        if (item != null) lifecycle.updateTitle();
     }
+
     @Override public void onVideoSizeChanged(VideoSize size) { lifecycle.refresh(); }
     public void onHostPause() { lifecycle.pause(); security.onHostPause(); }
     public void onHostResume() { lifecycle.resume(); security.onHostResume(); }
     public void onHostDestroy() { dispose(); }
+
     void dispose() {
         if (disposed) return;
-        disposed=true;
+        disposed = true;
+        frames.cancel();
+        loop.cancelMessage();
+        network.stop();
         security.dispose();
         lifecycle.dispose();
         removeCallbacks(tick);
         context.removeLifecycleEventListener(this);
-        player.removeListener(this);
-        setPlayer(null);
-        player.release();
+        if (player != null) {
+            player.removeListener(this);
+            player.removeAnalyticsListener(analytics);
+            setPlayer(null);
+            player.release();
+        }
     }
+
     public void onPlayerError(PlaybackException e) {
         security.handlePlaybackError(e);
         emit("error", e.getErrorCodeName());
     }
+
     public void onPlaybackStateChanged(int state) {
-        if (state==Player.STATE_ENDED) emit("ended","");
-        if (state==Player.STATE_BUFFERING) emit("buffering","");
-        if (state==Player.STATE_READY) emit("ready","");
+        if (state == Player.STATE_ENDED) emit("ended", "");
+        if (state == Player.STATE_BUFFERING) emit("buffering", "");
+        if (state == Player.STATE_READY) emit("ready", "");
     }
+
     public void onIsPlayingChanged(boolean playing) {
         lifecycle.refresh();
         removeCallbacks(tick);
         if (playing) post(tick);
-        else if (player.getPlaybackState()==Player.STATE_READY) emit("paused","");
+        else if (player != null && player.getPlaybackState() == Player.STATE_READY) emit("paused", "");
     }
-    void lifecycleEvent(String event,String value) {
-        if (disposed || getId()==NO_ID) return;
-        var dispatcher=UIManagerHelper.getEventDispatcherForReactTag(context,getId());
-        if (dispatcher==null) return;
-        WritableMap data=Arguments.createMap();
-        data.putString("event",event);
-        data.putString("value",value);
-        dispatcher.dispatchEvent(new PlaybackEvent(UIManagerHelper.getSurfaceId(context),getId(),data,"topLifecycle"));
+
+    private void dispatchDirect(String eventName, WritableMap data) {
+        if (disposed || getId() == NO_ID) return;
+        var dispatcher = UIManagerHelper.getEventDispatcherForReactTag(context, getId());
+        if (dispatcher == null) return;
+        dispatcher.dispatchEvent(new PlaybackEvent(UIManagerHelper.getSurfaceId(context), getId(), data, eventName));
     }
-    void securityEvent(String event,String value) {
-        if (disposed || getId()==NO_ID) return;
-        var dispatcher=UIManagerHelper.getEventDispatcherForReactTag(context,getId());
-        if (dispatcher==null) return;
-        WritableMap data=Arguments.createMap();
-        data.putString("event",event);
-        data.putString("value",value);
-        dispatcher.dispatchEvent(new PlaybackEvent(UIManagerHelper.getSurfaceId(context),getId(),data,"topSecurity"));
-    }
-    private void emit(String state,String error) {
-        var dispatcher = UIManagerHelper.getEventDispatcherForReactTag(context,getId());
-        if (disposed || dispatcher==null || getId()==NO_ID) return;
+
+    void lifecycleEvent(String event, String value) {
         WritableMap data = Arguments.createMap();
-        data.putString("state",state);
-        data.putDouble("buffered",Math.max(0,player.getBufferedPosition())/1000d);
-        data.putString("tracks",tracks);
-        data.putString("error",error);
-        data.putDouble("position",Math.max(0,player.getCurrentPosition())/1000d);
-        data.putDouble("duration",Math.max(0,player.getDuration())/1000d);
-        dispatcher.dispatchEvent(new PlaybackEvent(UIManagerHelper.getSurfaceId(context),getId(),data,"topPlayback"));
+        data.putString("event", event);
+        data.putString("value", value);
+        dispatchDirect("topLifecycle", data);
     }
+
+    void securityEvent(String event, String value) {
+        WritableMap data = Arguments.createMap();
+        data.putString("event", event);
+        data.putString("value", value);
+        dispatchDirect("topSecurity", data);
+    }
+
+    void phase6Event(String event, String value) {
+        WritableMap data = Arguments.createMap();
+        data.putString("event", event);
+        data.putString("value", value);
+        dispatchDirect("topPhase6", data);
+    }
+
+    private void emitTracks(String tracksJson) {
+        WritableMap data = Arguments.createMap();
+        data.putString("tracks", tracksJson);
+        dispatchDirect("topTracks", data);
+    }
+
+    private void emit(String state, String error) {
+        if (disposed || player == null) return;
+        VidFlowLive.Snapshot live = VidFlowLive.read(player);
+        WritableMap data = Arguments.createMap();
+        data.putString("state", state);
+        data.putDouble("buffered", Math.max(0, player.getBufferedPosition()) / 1000d);
+        data.putString("tracks", "");
+        data.putString("error", error);
+        data.putDouble("position", Math.max(0, player.getCurrentPosition()) / 1000d);
+        data.putDouble("duration", Math.max(0, player.getDuration()) / 1000d);
+        data.putBoolean("isLive", live.isLive);
+        data.putDouble("seekableStart", live.seekableStart);
+        data.putDouble("seekableEnd", live.seekableEnd);
+        data.putDouble("liveLatencyMs", live.liveLatencyMs);
+        data.putDouble("bitrate", analytics.averageBitrate);
+        data.putDouble("droppedFrames", analytics.droppedFrames);
+        data.putDouble("videoWidth", analytics.videoWidth);
+        data.putDouble("videoHeight", analytics.videoHeight);
+        data.putDouble("startupLatencyMs", analytics.startupLatencyMs);
+        dispatchDirect("topPlayback", data);
+    }
+
     private static class PlaybackEvent extends Event<PlaybackEvent> {
         private final WritableMap data;
         private final String name;
-        PlaybackEvent(int surface,int id,WritableMap value,String type) { super(surface,id); data=value; name=type; }
+        PlaybackEvent(int surface, int id, WritableMap value, String type) { super(surface, id); data = value; name = type; }
         public String getEventName() { return name; }
         public boolean canCoalesce() { return false; }
         protected WritableMap getEventData() { return data; }

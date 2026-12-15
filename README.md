@@ -6,7 +6,7 @@ Play HTTPS video on Android and iOS with one React Native component. Use VidFlow
 
 **Beta** for React Native’s New Architecture, written in TypeScript and licensed under MIT.
 
-[Installation](#installation) | [Quick start](#quick-start) | [Previews](#previews) | [Controls](#controls) | [Security](#content-security-and-watermarking) | [Offline playback](#offline-playback) | [DRM](#drm) | [Troubleshooting](#troubleshooting)
+[Installation](#installation) | [Quick start](#quick-start) | [Previews](#previews) | [Controls](#controls) | [Advanced playback & analytics](#advanced-playback-and-analytics) | [Security](#content-security-and-watermarking) | [Offline playback](#offline-playback) | [DRM](#drm) | [Docs](./docs/platform-support.md)
 
 ## Installation
 
@@ -36,7 +36,7 @@ npx react-native run-ios
 
 Use `bundle exec pod install` if your project manages CocoaPods with Bundler. Rebuild after native dependency or Codegen changes. Reloading JavaScript alone will not register the native player.
 
-> **Verification status** — The TypeScript checks, automated tests, and isolated Android source compilation have passed. The iOS implementation still needs an Xcode build. Test playback, background downloads, and DRM on physical devices before shipping.
+> **Verification status** — TypeScript checks, 58 automated unit/integration tests, React Native Codegen, and Android debug/release library builds (`:dhruv_codess_react-native-vidflow`) have passed. The iOS implementation still requires an Xcode build on macOS, and physical-device verification is pending across all phases.
 
 ## Quick start
 
@@ -178,6 +178,22 @@ export function CustomPlayer({ source }: { source: Source }) {
 ```
 
 `seekTo` accepts nonnegative seconds. `setSpeed` accepts 0.25 through 3. The built-in menu offers eight presets up to 2×. Use `onPlayback` for observed playback state, including buffering and completion.
+
+## Advanced playback and analytics
+
+Phase 6 adds opt-in hooks, adapters, and native playback enhancements while keeping basic single-source usage unchanged:
+
+- **Seek thumbnail previews** (`thumbnails`): WebVTT (`#xywh=` sprites), sprite grids, URL lists, async resolvers, local files, and non-DRM native frames with LRU caching. See [thumbnails.md](./docs/thumbnails.md).
+- **A-B repeat & looping** (`repeat`, `player.setLoopRange`, `player.setLoopStart`, `player.setLoopEnd`): Native boundary callbacks and seek bar range markers. See [controls.md](./docs/controls.md).
+- **Continue watching & resume** (`resumePlayback`, `useVidFlowProgress`): Account-scoped `ProgressStorage`, conflict resolution, and `ResumeDialog`. See [watch-time.md](./docs/watch-time.md).
+- **Playlists & autoplay** (`useVidFlowPlaylist`, `<VidFlowPlayer playlist={playlist} />`): Shuffle with history, repeat modes, preload, countdown, and dynamic source resolution. See [playlists.md](./docs/playlists.md).
+- **External subtitles** (`subtitles`): `.vtt` and `.srt` parsers, safe plain-text rendering, RTL/Unicode, styling, and sync offset. See [subtitles.md](./docs/subtitles.md).
+- **Audio, network & buffer control** (`audio`, `networkPolicy`, `bufferConfig`, `retryPolicy`, `tokenProvider`): Rich track metadata, Wi-Fi/cellular quality caps, Media3 `DefaultLoadControl` / `AVPlayerItem.preferredForwardBufferDuration`, exponential backoff, and deduplicated token refresh. See [network-policy.md](./docs/network-policy.md) and [error-recovery.md](./docs/error-recovery.md).
+- **Provider-agnostic analytics & accurate watch-time** (`analytics`, `useVidFlowAnalytics`): Merged `WatchedRanges`, speed-aware vs. actual watch time, milestones, bounded queue, and sensitive field redaction. See [analytics.md](./docs/analytics.md) and [watch-time.md](./docs/watch-time.md).
+- **Live streaming & optional casting** (`live`, `casting`): Live edge detection, DVR seekable window, native iOS AirPlay, and optional `@dhruv_codess/react-native-vidflow-cast`. See [live-streaming.md](./docs/live-streaming.md) and [casting.md](./docs/casting.md).
+
+Full guides are available in [docs/](./docs/platform-support.md):
+[Player API](./docs/player-api.md) | [Playlists](./docs/playlists.md) | [Analytics](./docs/analytics.md) | [Watch-Time](./docs/watch-time.md) | [Subtitles](./docs/subtitles.md) | [Thumbnails](./docs/thumbnails.md) | [Live](./docs/live-streaming.md) | [Network & Buffers](./docs/network-policy.md) | [Error Recovery](./docs/error-recovery.md) | [Casting](./docs/casting.md) | [Security](./docs/security.md) | [Performance](./docs/performance.md) | [Platform Support](./docs/platform-support.md) | [Migration](./docs/migration.md)
 
 ## Picture in picture and background playback
 

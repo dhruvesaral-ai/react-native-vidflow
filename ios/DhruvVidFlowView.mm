@@ -1,8 +1,14 @@
 #import "DhruvVidFlowView.h"
 #include <cmath>
+#import "VFAnalytics.h"
+#import "VFBuffer.h"
+#import "VFFrames.h"
+#import "VFLoop.h"
+#import "VFNetwork.h"
 #import "VFOffline.h"
 #import "VFPlayback.h"
 #import "VFSecurity.h"
+#import "VFTracks.h"
 #import <AVKit/AVKit.h>
 #import <React/UIView+React.h>
 #import <react/renderer/components/DhruvVidFlowSpec/ComponentDescriptors.h>
@@ -87,6 +93,11 @@ using namespace facebook::react;
     AVPlayer *_player;
     VFPlayback *_lifecycle;
     VFSecurity *_security;
+    VFBuffer *_buffer;
+    VFNetwork *_network;
+    VFLoop *_loop;
+    VFFrames *_frames;
+    VFAnalytics *_analytics;
     VFSurface *_surface;
     BOOL _customLayer;
     BOOL _drmConfigured;
@@ -98,6 +109,8 @@ using namespace facebook::react;
     NSDictionary *_prefs;
     NSString *_trackJSON;
     BOOL _observing;
+    double _progressIntervalSec;
+    AVURLAsset *_preloadAsset;
 }
 + (ComponentDescriptorProvider)componentDescriptorProvider {
     return concreteComponentDescriptorProvider<DhruvVidFlowComponentDescriptor>();
@@ -108,28 +121,55 @@ using namespace facebook::react;
         _controller = [AVPlayerViewController new];
         _player = [AVPlayer new];
         _controller.player = _player;
-        _surface=[VFSurface new];
-        _lifecycle=[[VFPlayback alloc] initWithHost:self player:_player controller:_controller surface:_surface];
-        _security=[[VFSecurity alloc] initWithHost:self player:_player];
-        __weak DhruvVidFlowView *weakSelf=self;
-        _lifecycle.event=^(NSString *event,NSString *value) {
-            DhruvVidFlowView *v=weakSelf;
+        _surface = [VFSurface new];
+        _lifecycle = [[VFPlayback alloc] initWithHost:self player:_player controller:_controller surface:_surface];
+        _security = [[VFSecurity alloc] initWithHost:self player:_player];
+        _buffer = [VFBuffer new];
+        _network = [VFNetwork new];
+        _loop = [[VFLoop alloc] initWithPlayer:_player];
+        _frames = [VFFrames new];
+        _analytics = [VFAnalytics new];
+        _progressIntervalSec = 1.0;
+
+        __weak DhruvVidFlowView *weakSelf = self;
+        _lifecycle.event = ^(NSString *event, NSString *value) {
+            DhruvVidFlowView *v = weakSelf;
             if (!v) return;
-            if ([event isEqual:@"transport"]) v->_paused=[value isEqual:@"pause"];
+            if ([event isEqual:@"transport"]) v->_paused = [value isEqual:@"pause"];
             if (v->_eventEmitter) {
-                auto emitter=std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
-                emitter->onLifecycle({event.UTF8String,value.UTF8String});
+                auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
+                emitter->onLifecycle({event.UTF8String, value.UTF8String});
             }
         };
-        _security.event=^(NSString *event,NSString *value) {
-            DhruvVidFlowView *v=weakSelf;
+        _security.event = ^(NSString *event, NSString *value) {
+            DhruvVidFlowView *v = weakSelf;
             if (!v) return;
             [v sync];
             if (v->_eventEmitter) {
-                auto emitter=std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
-                emitter->onSecurity({event.UTF8String,value.UTF8String});
+                auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
+                emitter->onSecurity({event.UTF8String, value.UTF8String});
             }
         };
+        void (^phase6Emitter)(NSString *, NSString *) = ^(NSString *event, NSString *value) {
+            DhruvVidFlowView *v = weakSelf;
+            if (v && v->_eventEmitter) {
+                auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
+                emitter->onPhase6({event.UTF8String, value.UTF8String});
+            }
+        };
+        _network.onEvent = phase6Emitter;
+        _loop.onEvent = phase6Emitter;
+        _frames.onEvent = phase6Emitter;
+        _loop.onPauseRequested = ^{
+            DhruvVidFlowView *v = weakSelf;
+            if (!v) return;
+            v->_paused = YES;
+            if (v->_eventEmitter) {
+                auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(v->_eventEmitter);
+                emitter->onLifecycle({"transport", "pause"});
+            }
+        };
+
         _controller.showsPlaybackControls = NO;
         _controller.allowsPictureInPicturePlayback = NO;
         self.contentView = _controller.view;
@@ -144,14 +184,17 @@ using namespace facebook::react;
     [super didMoveToWindow];
     UIViewController *parent = self.reactViewController;
     if (self.window && _customLayer) {
+        [_network start];
         [_lifecycle foreground];
         [self sync];
     } else if (self.window && parent && !_controller.parentViewController) {
         [parent addChildViewController:_controller];
         [_controller didMoveToParentViewController:parent];
+        [_network start];
         [_lifecycle foreground];
         [self sync];
     } else if (!self.window) {
+        [_network stop];
         [_player pause];
         [_controller willMoveToParentViewController:nil];
         [_controller removeFromParentViewController];
@@ -160,8 +203,8 @@ using namespace facebook::react;
 - (void)background:(NSNotification *)note { [_lifecycle background]; }
 - (void)foreground:(NSNotification *)note { [_lifecycle foreground]; [self sync]; }
 - (void)sync {
-    _lifecycle.paused=_paused;
-    _lifecycle.speed=_speed;
+    _lifecycle.paused = _paused;
+    _lifecycle.speed = _speed;
     if (_paused || !self.window || !_lifecycle.mayPlay || !_security.mayPlay) [_player pause];
     else {
         [_lifecycle acquireAudio];
@@ -170,37 +213,15 @@ using namespace facebook::react;
     [_lifecycle updateNowPlaying];
 }
 - (void)applyPreferences {
-    AVPlayerItem *item = _player.currentItem;
-    _player.volume = _prefs[@"volume"] ? [_prefs[@"volume"] floatValue] : 1;
     _controller.videoGravity = [_prefs[@"fit"] isEqual:@"fill"] ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
-    if (!item || item.status != AVPlayerItemStatusReadyToPlay) return;
-    CGFloat height = [_prefs[@"quality"] doubleValue];
-    item.preferredMaximumResolution = height > 0 ? CGSizeMake(8192,height) : CGSizeZero;
-    NSMutableDictionary *menu = [NSMutableDictionary new];
-    NSMutableSet *heights = [NSMutableSet new];
-    if ([item.asset isKindOfClass:AVURLAsset.class]) {
-        for (AVAssetVariant *variant in ((AVURLAsset *)item.asset).variants) {
-            CGFloat h = variant.videoAttributes.presentationSize.height;
-            if (h>0) [heights addObject:@(lround(h))];
+    NSString *nextTracks = [VFTracks applyPreferences:_prefs player:_player item:_player.currentItem];
+    if (nextTracks && ![nextTracks isEqual:_trackJSON]) {
+        _trackJSON = nextTracks;
+        if (_eventEmitter) {
+            auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter);
+            emitter->onTracks({nextTracks.UTF8String});
         }
     }
-    menu[@"heights"]=heights.allObjects;
-    for (NSString *name in @[@"audio",@"subtitles"]) {
-        BOOL audio=[name isEqual:@"audio"];
-        AVMediaSelectionGroup *group=[item.asset mediaSelectionGroupForMediaCharacteristic:
-            audio ? AVMediaCharacteristicAudible : AVMediaCharacteristicLegible];
-        NSMutableArray *tracks=[NSMutableArray new];
-        NSString *selection=_prefs[name];
-        for (AVMediaSelectionOption *option in group.options) {
-            NSString *identifier=@(tracks.count).stringValue;
-            [tracks addObject:@{@"id":identifier,@"label":option.displayName}];
-            if ([identifier isEqual:selection]) [item selectMediaOption:option inMediaSelectionGroup:group];
-        }
-        if (group && [selection isEqual:@"auto"]) [item selectMediaOptionAutomaticallyInMediaSelectionGroup:group];
-        if (group && [selection isEqual:@"off"] && group.allowsEmptySelection) [item selectMediaOption:nil inMediaSelectionGroup:group];
-        menu[name]=tracks;
-    }
-    _trackJSON=[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:menu options:0 error:nil] encoding:NSUTF8StringEncoding];
 }
 static int VFStatus;
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
@@ -209,12 +230,15 @@ static int VFStatus;
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (object!=self->_player.currentItem) return;
-        if ([(AVPlayerItem *)object status]==AVPlayerItemStatusReadyToPlay) {
+        if (object != self->_player.currentItem) return;
+        AVPlayerItem *item = (AVPlayerItem *)object;
+        if (item.status == AVPlayerItemStatusReadyToPlay) {
+            [self->_analytics markFirstReady];
+            [self->_buffer applyToPlayer:self->_player item:item];
             [self applyPreferences];
             [self report:"ready"];
-        } else if ([(AVPlayerItem *)object status]==AVPlayerItemStatusFailed) {
-            [_security handlePlaybackError:((AVPlayerItem *)object).error drmConfigured:_drmConfigured];
+        } else if (item.status == AVPlayerItemStatusFailed) {
+            [self->_security handlePlaybackError:item.error drmConfigured:self->_drmConfigured];
             [self report:"error"];
         }
     });
@@ -225,22 +249,56 @@ static int VFStatus;
     AVPlayer *p = _player;
     double time = CMTimeGetSeconds(p.currentTime);
     double duration = CMTimeGetSeconds(p.currentItem.duration);
-    double buffered=0;
+    double buffered = 0;
     for (NSValue *range in p.currentItem.loadedTimeRanges) {
-        if (CMTimeRangeContainsTime(range.CMTimeRangeValue,p.currentTime))
-            buffered=CMTimeGetSeconds(CMTimeRangeGetEnd(range.CMTimeRangeValue));
+        if (CMTimeRangeContainsTime(range.CMTimeRangeValue, p.currentTime))
+            buffered = CMTimeGetSeconds(CMTimeRangeGetEnd(range.CMTimeRangeValue));
     }
-    NSError *error=p.currentItem.error;
-    BOOL network=[error.domain isEqual:NSURLErrorDomain];
+    BOOL isLive = NO;
+    double seekStart = 0, seekEnd = 0, liveLatency = -1;
+    [_analytics sampleItem:p.currentItem isLive:&isLive seekableStart:&seekStart seekableEnd:&seekEnd liveLatencyMs:&liveLatency];
+
+    NSError *error = p.currentItem.error;
+    BOOL network = [error.domain isEqual:NSURLErrorDomain];
     auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter);
-    emitter->onPlayback({state, std::isfinite(time) ? time : 0, std::isfinite(duration) ? duration : 0,
-                         std::isfinite(buffered)?buffered:0, _trackJSON ? _trackJSON.UTF8String : "",
-                         p.currentItem.status == AVPlayerItemStatusFailed ? (network?"NETWORK":"PLAYBACK_FAILED") : ""});
+    emitter->onPlayback({
+        state,
+        std::isfinite(time) ? time : 0,
+        std::isfinite(duration) ? duration : 0,
+        std::isfinite(buffered) ? buffered : 0,
+        "",
+        p.currentItem.status == AVPlayerItemStatusFailed ? (network ? "NETWORK" : "PLAYBACK_FAILED") : "",
+        static_cast<bool>(isLive),
+        seekStart,
+        seekEnd,
+        liveLatency,
+        _analytics.averageBitrate,
+        _analytics.droppedFrames,
+        _analytics.videoWidth,
+        _analytics.videoHeight,
+        _analytics.startupLatencyMs
+    });
+}
+- (void)installTimeObserver {
+    if (_tick) { [_player removeTimeObserver:_tick]; _tick = nil; }
+    __weak DhruvVidFlowView *weakView = self;
+    CMTime interval = CMTimeMakeWithSeconds(_progressIntervalSec, 600);
+    _tick = [_player addPeriodicTimeObserverForInterval:interval
+        queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
+            DhruvVidFlowView *v = weakView;
+            if (!v || !v->_player.currentItem) return;
+            AVPlayerItem *item = v->_player.currentItem;
+            [v report:item.status == AVPlayerItemStatusFailed ? "error" :
+                v->_player.timeControlStatus == AVPlayerTimeControlStatusPlaying ? "playing" :
+                v->_player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate ? "buffering" : "paused"];
+        }];
 }
 - (void)resetPlayer {
+    [_frames cancel];
+    [_loop clearObserver];
     if (_observing) [_player.currentItem removeObserver:self forKeyPath:@"status" context:&VFStatus];
-    _observing=NO;
-    _trackJSON=nil;
+    _observing = NO;
+    _trackJSON = nil;
     if (_tick) [_player removeTimeObserver:_tick];
     if (_ended) [[NSNotificationCenter defaultCenter] removeObserver:_ended];
     _tick = nil;
@@ -251,30 +309,69 @@ static int VFStatus;
     _drmConfigured = NO;
     [_security clearSessionViolations];
 }
+- (void)runCommand:(NSString *)raw {
+    if (!raw.length) return;
+    NSArray<NSString *> *parts = [raw componentsSeparatedByString:@":"];
+    if (parts.count < 2) return;
+    NSString *cmd = parts[1];
+    NSString *arg = parts.count >= 3 ? parts[2] : @"";
+    if ([cmd isEqual:@"seekToLiveEdge"]) {
+        NSArray<NSValue *> *ranges = _player.currentItem.seekableTimeRanges;
+        if (ranges.count) {
+            CMTimeRange range = ranges.lastObject.CMTimeRangeValue;
+            CMTime edge = CMTimeAdd(range.start, range.duration);
+            if (CMTIME_IS_VALID(edge)) [_player seekToTime:edge];
+        }
+    } else if ([cmd isEqual:@"stop"]) {
+        _paused = YES;
+        [_player pause];
+        [_player replaceCurrentItemWithPlayerItem:nil];
+    } else if ([cmd isEqual:@"exitPip"]) {
+        if (_eventEmitter) {
+            auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter);
+            emitter->onPhase6({"unsupported", "exitPip"});
+        }
+    } else if ([cmd isEqual:@"extractFrame"]) {
+        [_frames extractFromAsset:_player.currentItem.asset isDrm:_drmConfigured time:arg.doubleValue];
+    } else if ([cmd isEqual:@"openAirPlayPicker"]) {
+        AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+        picker.hidden = YES;
+        [self addSubview:picker];
+        for (UIView *sub in picker.subviews) {
+            if ([sub isKindOfClass:UIButton.class]) {
+                [(UIButton *)sub sendActionsForControlEvents:UIControlEventTouchUpInside];
+                break;
+            }
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [picker removeFromSuperview];
+        });
+    }
+}
 - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &)oldProps {
     const auto &next = *std::static_pointer_cast<const DhruvVidFlowProps>(props);
     const auto &prev = *std::static_pointer_cast<const DhruvVidFlowProps>(_props);
     _paused = next.paused;
     _speed = next.speed;
     _controller.showsPlaybackControls = next.controls;
-    BOOL lifecycleChanged=next.lifecycle!=prev.lifecycle || next.controls!=prev.controls;
+    BOOL lifecycleChanged = next.lifecycle != prev.lifecycle || next.controls != prev.controls;
     if (lifecycleChanged) {
-        NSData *json=[NSData dataWithBytes:next.lifecycle.data() length:next.lifecycle.size()];
-        NSDictionary *policy=[NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
-        BOOL custom=!next.controls && [policy[@"pip"] boolValue];
-        if (custom!=_customLayer) {
-            _customLayer=custom;
+        NSData *json = [NSData dataWithBytes:next.lifecycle.data() length:next.lifecycle.size()];
+        NSDictionary *policy = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+        BOOL custom = !next.controls && [policy[@"pip"] boolValue];
+        if (custom != _customLayer) {
+            _customLayer = custom;
             if (custom) {
                 [_controller willMoveToParentViewController:nil];
                 [_controller removeFromParentViewController];
-                _controller.player=nil;
-                _surface.videoLayer.player=_player;
-                self.contentView=_surface;
+                _controller.player = nil;
+                _surface.videoLayer.player = _player;
+                self.contentView = _surface;
             } else {
-                _surface.videoLayer.player=nil;
-                _controller.player=_player;
-                self.contentView=_controller.view;
-                UIViewController *parent=self.reactViewController;
+                _surface.videoLayer.player = nil;
+                _controller.player = _player;
+                self.contentView = _controller.view;
+                UIViewController *parent = self.reactViewController;
                 if (parent && self.window && !_controller.parentViewController) {
                     [parent addChildViewController:_controller];
                     [_controller didMoveToParentViewController:parent];
@@ -285,21 +382,45 @@ static int VFStatus;
         [_security applyShield];
     }
     if (next.security != prev.security) {
-        NSData *secJson=[NSData dataWithBytes:next.security.data() length:next.security.size()];
-        NSDictionary *secPolicy=[NSJSONSerialization JSONObjectWithData:secJson options:0 error:nil];
+        NSData *secJson = [NSData dataWithBytes:next.security.data() length:next.security.size()];
+        NSDictionary *secPolicy = [NSJSONSerialization JSONObjectWithData:secJson options:0 error:nil];
         [_security configure:[secPolicy isKindOfClass:NSDictionary.class] ? secPolicy : @{}];
     }
-    if (next.pipRequest!=prev.pipRequest && !next.pipRequest.empty()) [_lifecycle enter];
+    if (next.bufferConfig != prev.bufferConfig) {
+        NSData *bufJson = [NSData dataWithBytes:next.bufferConfig.data() length:next.bufferConfig.size()];
+        NSDictionary *bufPolicy = [NSJSONSerialization JSONObjectWithData:bufJson options:0 error:nil];
+        [_buffer configure:[bufPolicy isKindOfClass:NSDictionary.class] ? bufPolicy : @{}];
+        [_buffer applyToPlayer:_player item:_player.currentItem];
+    }
+    if (next.preloadConfiguration != prev.preloadConfiguration && !next.preloadConfiguration.empty()) {
+        [_preloadAsset cancelLoading];
+        NSData *preJson = [NSData dataWithBytes:next.preloadConfiguration.data() length:next.preloadConfiguration.size()];
+        NSDictionary *preCfg = [NSJSONSerialization JSONObjectWithData:preJson options:0 error:nil];
+        if ([preCfg isKindOfClass:NSDictionary.class] && preCfg[@"uri"] && !preCfg[@"license"]) {
+            NSURL *preUrl = [NSURL URLWithString:preCfg[@"uri"]];
+            if (preUrl) {
+                _preloadAsset = [AVURLAsset URLAssetWithURL:preUrl options:nil];
+                [_preloadAsset loadValuesAsynchronouslyForKeys:@[@"playable"] completionHandler:^{}];
+            }
+        }
+    }
+    if (next.pipRequest != prev.pipRequest && !next.pipRequest.empty()) [_lifecycle enter];
+    if (next.commandRequest != prev.commandRequest && !next.commandRequest.empty()) {
+        [self runCommand:[NSString stringWithUTF8String:next.commandRequest.c_str()]];
+    }
+
     AVPlayer *player = _player;
     if (next.configuration != prev.configuration) {
         [self resetPlayer];
+        [_analytics markLoadStart];
         NSData *json = [NSData dataWithBytes:next.configuration.data() length:next.configuration.size()];
         NSDictionary *config = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
         NSURL *url = config[@"uri"] ? [NSURL URLWithString:config[@"uri"]] : nil;
         BOOL offline = [config[@"type"] isEqual:@"offline"];
         if (offline) url = [VFOffline localURL:config[@"videoId"]];
         if (!url && offline && _eventEmitter) {
-            std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter)->onPlayback({"error",0,0,0,"","OFFLINE_UNAVAILABLE"});
+            std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter)->onPlayback(
+                {"error", 0, 0, 0, "", "OFFLINE_UNAVAILABLE", false, 0, 0, -1, -1, 0, 0, 0, -1});
         }
         if (url) {
             AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
@@ -310,37 +431,46 @@ static int VFStatus;
                 [asset.resourceLoader setDelegate:_keys queue:dispatch_get_main_queue()];
             }
             AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
+            [_buffer applyToPlayer:player item:item];
             [player replaceCurrentItemWithPlayerItem:item];
-            _observing=YES;
+            _observing = YES;
             [item addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionInitial context:&VFStatus];
+            [self installTimeObserver];
             __weak DhruvVidFlowView *weakView = self;
-            _tick = [player addPeriodicTimeObserverForInterval:CMTimeMake(1,1)
-                queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
-                    [weakView report:item.status == AVPlayerItemStatusFailed ? "error" :
-                        player.timeControlStatus == AVPlayerTimeControlStatusPlaying ? "playing" :
-                        player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate ? "buffering" : "paused"];
-                }];
             _ended = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
-                object:item queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){ [weakView report:"ended"]; }];
+                object:item queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                    DhruvVidFlowView *v = weakView;
+                    if (!v) return;
+                    if (![v->_loop handleDidPlayToEnd]) {
+                        [v report:"ended"];
+                    }
+                }];
         }
     }
+    if (next.repeatConfig != prev.repeatConfig || next.configuration != prev.configuration) {
+        NSData *repJson = [NSData dataWithBytes:next.repeatConfig.data() length:next.repeatConfig.size()];
+        NSDictionary *repCfg = [NSJSONSerialization JSONObjectWithData:repJson options:0 error:nil];
+        [_loop configure:_player ? ([repCfg isKindOfClass:NSDictionary.class] ? repCfg : @{}) : @{}];
+    }
     if (next.preferences != prev.preferences || next.configuration != prev.configuration) {
-        NSData *data=[NSData dataWithBytes:next.preferences.data() length:next.preferences.size()];
-        NSDictionary *old=_prefs;
-        _prefs=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-        if (next.configuration!=prev.configuration || ![old[@"quality"] isEqual:_prefs[@"quality"]] ||
-            ![old[@"audio"] isEqual:_prefs[@"audio"]] || ![old[@"subtitles"] isEqual:_prefs[@"subtitles"]]) {
-            [self applyPreferences];
-        } else {
-            player.volume=[_prefs[@"volume"] floatValue];
-            _controller.videoGravity=[_prefs[@"fit"] isEqual:@"fill"] ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
+        NSData *data = [NSData dataWithBytes:next.preferences.data() length:next.preferences.size()];
+        NSDictionary *old = _prefs;
+        _prefs = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        double nextInterval = MAX(0.25, MIN(10.0, [_prefs[@"progressIntervalMs"] doubleValue] / 1000.0 ?: 1.0));
+        if (std::fabs(nextInterval - _progressIntervalSec) > 0.05) {
+            _progressIntervalSec = nextInterval;
+            if (_player.currentItem) [self installTimeObserver];
+        }
+        [self applyPreferences];
+        if (old && ![old[@"fit"] isEqual:_prefs[@"fit"]]) {
+            _controller.videoGravity = [_prefs[@"fit"] isEqual:@"fill"] ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
         }
     }
     if (next.seekRequest != prev.seekRequest && !next.seekRequest.empty()) {
         NSString *seek = [NSString stringWithUTF8String:next.seekRequest.c_str()];
-        [player seekToTime:CMTimeMakeWithSeconds([seek componentsSeparatedByString:@":"].lastObject.doubleValue,600)];
+        [player seekToTime:CMTimeMakeWithSeconds([seek componentsSeparatedByString:@":"].lastObject.doubleValue, 600)];
     }
-    _surface.videoLayer.videoGravity=_controller.videoGravity;
+    _surface.videoLayer.videoGravity = _controller.videoGravity;
     if (lifecycleChanged || next.security != prev.security || next.configuration != prev.configuration || prev.paused != next.paused || prev.speed != next.speed) [self sync];
     [super updateProps:props oldProps:oldProps];
 }
@@ -348,6 +478,6 @@ static int VFStatus;
     [super layoutSubviews];
     [_security applyShield];
 }
-- (void)prepareForRecycle { [self resetPlayer]; [_lifecycle reset]; [_security reset]; [super prepareForRecycle]; }
-- (void)dealloc { [self resetPlayer]; [_lifecycle reset]; [_security dispose]; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
+- (void)prepareForRecycle { [self resetPlayer]; [_preloadAsset cancelLoading]; _preloadAsset = nil; [_network stop]; [_lifecycle reset]; [_security reset]; [super prepareForRecycle]; }
+- (void)dealloc { [self resetPlayer]; [_preloadAsset cancelLoading]; _preloadAsset = nil; [_network stop]; [_lifecycle reset]; [_security dispose]; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 @end

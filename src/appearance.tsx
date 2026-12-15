@@ -51,6 +51,11 @@ const paths = {
   chapters: 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11',
   network: 'M2 8q3-3 6-3m5 0q6 0 9 3M5 12q3-3 7-3m5 1 2 2M9 16q3-3 6 0M12 20h.1M3 3l18 18',
   shield: 'M12 2l8 4v6c0 5.2-3.4 9.6-8 11-4.6-1.4-8-5.8-8-11V6l8-4zm0 6v5m0 3.5h.01',
+  prevTrack: 'M6 5v14M18 6l-9 6 9 6z',
+  nextTrack: 'M18 5v14M6 6l9 6-9 6z',
+  cast: 'M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6M2 20h.01',
+  loop: 'M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3',
+  playlist: 'M3 6h13M3 12h13M3 18h9m8-6v8m-3-3 3 3 3-3',
 };
 export type IconName = keyof typeof paths;
 export type IconRenderer = (name: IconName, size: number, color: string) => React.ReactNode;
