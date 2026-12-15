@@ -18,6 +18,14 @@
 using namespace facebook::react;
 
 // Each asset owns a separate delegate so credentials cannot cross source changes.
+@interface VFKeyLoader ()
+@property(atomic, assign) NSInteger httpFailure;
+@end
+
+static NSInteger VFHTTPStatus(NSURLResponse *response) {
+    return [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+}
+
 @implementation VFKeyLoader
 - (BOOL)resourceLoader:(AVAssetResourceLoader *)loader
  shouldWaitForLoadingOfRequestedResource:(AVAssetResourceLoadingRequest *)request {
@@ -40,7 +48,11 @@ using namespace facebook::react;
     if (!certURL || !licenseURL) { fail(); return YES; }
     [[NSURLSession.sharedSession dataTaskWithURL:certURL completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         if (request.cancelled) return;
-        if (error || !data.length || ((NSHTTPURLResponse *)response).statusCode != 200) { fail(); return; }
+        if (error || !data.length || VFHTTPStatus(response) != 200) {
+            self.httpFailure = VFHTTPStatus(response);
+            fail();
+            return;
+        }
         NSData *cert = [[NSData alloc] initWithBase64EncodedData:data options:NSDataBase64DecodingIgnoreUnknownCharacters];
         if (!cert.length || ((const unsigned char *)data.bytes)[0] == 0x30) cert = data;
         NSError *spcError = nil;
@@ -60,7 +72,12 @@ using namespace facebook::react;
         NSURLSession *session = [NSURLSession sessionWithConfiguration:sessionConfig delegate:self delegateQueue:nil];
         [[session dataTaskWithRequest:post completionHandler:^(NSData *result, NSURLResponse *resp, NSError *err) {
             if (request.cancelled || request.finished) return;
-            if (err || ((NSHTTPURLResponse *)resp).statusCode != 200 || !result.length) { fail(); return; }
+            if (err || VFHTTPStatus(resp) != 200 || !result.length) {
+                self.httpFailure = VFHTTPStatus(resp);
+                fail();
+                return;
+            }
+            self.httpFailure = 0;
             NSString *body = [[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding];
             body = [[body stringByReplacingOccurrencesOfString:@"<ckc>" withString:@""]
                          stringByReplacingOccurrencesOfString:@"</ckc>" withString:@""];
@@ -260,6 +277,22 @@ static int VFStatus;
 
     NSError *error = p.currentItem.error;
     BOOL network = [error.domain isEqual:NSURLErrorDomain];
+    NSInteger status = 0;
+    if (p.currentItem.status == AVPlayerItemStatusFailed) {
+        NSError *cause = error;
+        for (int depth = 0; cause && depth < 12; depth++) {
+            if ([cause.domain isEqual:NSURLErrorDomain] && cause.code == NSURLErrorUserAuthenticationRequired) {
+                status = 401;
+                break;
+            }
+            cause = cause.userInfo[NSUnderlyingErrorKey];
+        }
+        NSInteger keyStatus = _keys.httpFailure;
+        if (!status && keyStatus >= 400 && keyStatus <= 599) status = keyStatus;
+        AVPlayerItemErrorLogEvent *last = p.currentItem.errorLog.events.lastObject;
+        if (!status && last.errorStatusCode >= 400 && last.errorStatusCode <= 599)
+            status = last.errorStatusCode;
+    }
     auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter);
     emitter->onPlayback({
         state,
@@ -276,7 +309,8 @@ static int VFStatus;
         _analytics.droppedFrames,
         _analytics.videoWidth,
         _analytics.videoHeight,
-        _analytics.startupLatencyMs
+        _analytics.startupLatencyMs,
+        static_cast<double>(status)
     });
 }
 - (void)installTimeObserver {
@@ -420,7 +454,7 @@ static int VFStatus;
         if (offline) url = [VFOffline localURL:config[@"videoId"]];
         if (!url && offline && _eventEmitter) {
             std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter)->onPlayback(
-                {"error", 0, 0, 0, "", "OFFLINE_UNAVAILABLE", false, 0, 0, -1, -1, 0, 0, 0, -1});
+                {"error", 0, 0, 0, "", "OFFLINE_UNAVAILABLE", false, 0, 0, -1, -1, 0, 0, 0, -1, 0});
         }
         if (url) {
             AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];

@@ -2,9 +2,11 @@ package com.dhruv.vidflow;
 
 import android.content.Context;
 import androidx.media3.common.*;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.drm.*;
 import androidx.media3.exoplayer.offline.*;
-import androidx.media3.exoplayer.source.TrackGroupArray;
+import androidx.media3.exoplayer.trackselection.ExoTrackSelection;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import com.facebook.react.bridge.*;
 import org.json.*;
 import java.io.IOException;
@@ -132,13 +134,14 @@ public final class VidFlowDownloads extends NativeVidFlowDownloadsSpec {
     private OfflineLicenseHelper license(JSONObject c) {
         Map<String,String> headers=c.has("token") ?
             Collections.singletonMap("pallycon-customdata-v2",c.optString("token")) : Collections.emptyMap();
-        return OfflineLicenseHelper.newWidevineInstance(c.optString("license",""),true,http,headers,
+        return OfflineLicenseHelper.newWidevineInstance(c.optString("license",""),true,new DefaultHttpDataSource.Factory(),headers,
             new DrmSessionEventListener.EventDispatcher());
     }
 
-    private void fail(String id,Promise p) {
+    private void fail(String id,Promise p,String stage,Exception e) {
         busy.remove(id);
-        p.reject("PREPARE_FAILED","Check network, storage, stream and offline license entitlement");
+        String detail = e == null ? "unknown" : e.getClass().getSimpleName();
+        p.reject("PREPARE_FAILED","Download " + stage + " failed (" + detail + "). Check network, storage, stream and offline license entitlement");
     }
 
     private void prepare(JSONObject c,String id,Promise p) {
@@ -150,9 +153,9 @@ public final class VidFlowDownloads extends NativeVidFlowDownloadsSpec {
             MediaItem media=new MediaItem.Builder().setUri(c.getString("uri")).setMediaId(id)
                 .setMimeType("dash".equals(type)?MimeTypes.APPLICATION_MPD:"hls".equals(type)?
                     MimeTypes.APPLICATION_M3U8:MimeTypes.VIDEO_MP4).build();
-            DownloadHelper helper=DownloadHelper.forMediaItem(app,media,http);
+            DownloadHelper helper=DownloadHelper.forMediaItem(app,media,new DefaultRenderersFactory(app),http);
             helper.prepare(new DownloadHelper.Callback() {
-                public void onPrepareError(DownloadHelper h,IOException e) { h.release(); fail(id,p); }
+                public void onPrepareError(DownloadHelper h,IOException e) { h.release(); fail(id,p,"prepare",e); }
                 public void onPrepared(DownloadHelper h,boolean tracksAvailable) {
                     try {
                         Format protectedFormat=null;
@@ -160,38 +163,48 @@ public final class VidFlowDownloads extends NativeVidFlowDownloadsSpec {
                             int height=c.optInt("quality",Integer.MAX_VALUE);
                             h.replaceTrackSelections(i,new TrackSelectionParameters.Builder(app)
                                 .setMaxVideoSize(Integer.MAX_VALUE,height).setForceHighestSupportedBitrate(true).build());
-                            TrackGroupArray groups=h.getTrackGroups(i);
-                            for(int g=0;g<groups.length;g++){
-                                Format f=groups.get(g).getFormat(0);
-                                if(f.drmInitData!=null && protectedFormat==null) protectedFormat=f;
+                            int renderers = h.getMappedTrackInfo(i).getRendererCount();
+                            for (int r = 0; r < renderers; r++) {
+                                for (ExoTrackSelection selection : h.getTrackSelections(i, r)) {
+                                    for (int t = 0; t < selection.length(); t++) {
+                                        Format f = selection.getFormat(t);
+                                        if (f.drmInitData == null) continue;
+                                        boolean supported = false;
+                                        for (int s = 0; s < f.drmInitData.schemeDataCount; s++) {
+                                            if (f.drmInitData.get(s).matches(C.WIDEVINE_UUID)) supported = true;
+                                        }
+                                        if (!supported) throw new IllegalArgumentException("Unsupported offline DRM");
+                                        if (protectedFormat == null) protectedFormat = f;
+                                    }
+                                }
                             }
                         }
                         DownloadRequest request=h.getDownloadRequest(id,null);
                         Format format=protectedFormat;
                         worker.execute(()->acquire(c,request,format,p));
-                    } catch(Exception e) { fail(id,p); }
+                    } catch(Exception e) { fail(id,p,"track_selection",e); }
                     finally { h.release(); }
                 }
             });
-        } catch(Exception e) { fail(id,p); }
+        } catch(Exception e) { fail(id,p,"prepare_init",e); }
     }
 
     private void acquire(JSONObject c,DownloadRequest request,Format format,Promise p) {
         try {
             byte[] key=null;
             if(c.has("license")) {
-                if(format==null) throw new IllegalArgumentException();
+                if(format==null) throw new IllegalArgumentException("Missing drmInitData in manifest tracks");
                 OfflineLicenseHelper h=license(c);
                 try { key=h.downloadLicense(format); } finally { h.release(); }
-            } else if(format!=null) throw new IllegalArgumentException();
+            } else if(format!=null) throw new IllegalArgumentException("Protected stream requires license URL");
             DownloadRequest ready=request.copyWithKeySetId(key);
             main.post(()->{
                 try {
                     DownloadService.sendAddDownload(app,VidFlowService.class,ready,true);
                     p.resolve("null");
-                } catch(Exception e) { fail(request.id,p); }
+                } catch(Exception e) { fail(request.id,p,"enqueue",e); }
                 finally { busy.remove(request.id); }
             });
-        } catch(Exception e) { fail(request.id,p); }
+        } catch(Exception e) { fail(request.id,p,"offline_license",e); }
     }
 }

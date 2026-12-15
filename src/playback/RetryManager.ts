@@ -36,7 +36,7 @@ export function classifyNativeError(
     category = 'NETWORK';
     message = 'Network connection lost.';
     recoverable = true;
-  } else if (upper.includes('HTTP') || (httpStatus !== undefined && httpStatus >= 500)) {
+  } else if (upper.includes('HTTP') || (httpStatus !== undefined && httpStatus >= 400)) {
     category = 'HTTP';
     message = 'Media server error.';
     recoverable = httpStatus === undefined || httpStatus >= 500 || httpStatus === 408 || httpStatus === 429;

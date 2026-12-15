@@ -146,3 +146,72 @@ test('casting manager enforces security policy, blocks offline/DRM by default, a
   });
   assert.equal(sanitized.source.drm, undefined);
 });
+
+test('outgoing progress stays bound to its original video, account and storage', async () => {
+  const mgr = new progressMod.ProgressManager();
+  const a = {enabled:true, mediaId:'A', accountId:'one', storage:progressMod.createMemoryProgressStorage()};
+  const b = {...a, mediaId:'B', accountId:'two', storage:progressMod.createMemoryProgressStorage()};
+  await mgr.save(b, 17, 100);
+  const props = {...a};
+  const saveA = mgr.sessionSaver(props);
+  Object.assign(props, b);
+  await saveA(45, 100, []);
+  assert.equal((await mgr.load(a)).position, 45);
+  assert.equal((await mgr.load(b)).position, 17);
+});
+
+test('old license renewal cannot apply credentials or release the next lock', async () => {
+  const guard = securityMod.createRenewalGuard();
+  let first, second, applied = false;
+  const old = guard.run(async current => {
+    await new Promise(resolve => {first = resolve;});
+    if (current()) applied = true;
+    return true;
+  });
+  guard.reset();
+  const active = guard.run(() => new Promise(resolve => {second = resolve;}));
+  first();
+  assert.equal(await old, false);
+  assert.equal(applied, false);
+  assert.equal(guard.isPending(), true);
+  second(true);
+  assert.equal(await active, true);
+});
+
+test('HTTP status overrides generic platform errors', () => {
+  for (const platform of ['android','ios']) {
+    for (const httpStatus of [401,403]) {
+      assert.equal(retryMod.classifyNativeError('PLAYBACK_FAILED', platform, {httpStatus}).category, 'AUTHENTICATION');
+    }
+    assert.equal(retryMod.classifyNativeError('ERROR_CODE_IO_BAD_HTTP_STATUS', platform, {httpStatus:404}).recoverable, false);
+    assert.equal(retryMod.classifyNativeError('PLAYBACK_FAILED', platform, {httpStatus:503}).recoverable, true);
+  }
+});
+
+test('short-lived and expired tokens never trigger immediate proactive refresh', () => {
+  const mgr = new tokenMod.TokenManager();
+  mgr.configure({getToken:async () => null});
+  const original = global.setTimeout;
+  const delays = [];
+  try {
+    global.setTimeout = (_, delay) => {delays.push(delay); return null;};
+    for (const ms of [-1000, 3000, 60000]) mgr.scheduleProactive(Date.now()+ms, () => {});
+  } finally { global.setTimeout = original; }
+  assert.equal(delays.length, 1);
+  assert.ok(delays[0] > 29000 && delays[0] <= 30000);
+});
+
+test('late token cleanup cannot clear a newer in-flight request', async () => {
+  const mgr = new tokenMod.TokenManager();
+  const requests = [];
+  mgr.configure({getToken:() => new Promise(resolve => requests.push(resolve))});
+  const old = mgr.refresh('AUTHORIZATION_FAILED');
+  mgr.onSourceChanged();
+  const current = mgr.refresh('AUTHORIZATION_FAILED');
+  requests[0]({token:'old'});
+  assert.equal(await old, null);
+  const duplicate = mgr.refresh('AUTHORIZATION_FAILED');
+  assert.equal(requests.length, 2);
+  requests[1]({token:'new'});
+  assert.deepEqual(await duplicate, await current);
+});

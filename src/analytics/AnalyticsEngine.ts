@@ -87,6 +87,11 @@ export class AnalyticsEngine {
     this.emit('session_start', { sourceType, offline: sourceType === 'offline' });
   }
 
+  restoreWatchedRanges(ranges: AnalyticsSnapshot['watchedRanges']) {
+    const recent = this.tracker.getMetrics(this.duration, this.isLive).watchedRanges;
+    this.tracker.restore([...ranges, ...recent]);
+  }
+
   endSession() {
     if (!this.enabled) return;
     this.tracker.onStateChange(false, this.position);

@@ -37,6 +37,7 @@ interface NativeProps extends ViewProps {
       videoWidth: Double;
       videoHeight: Double;
       startupLatencyMs: Double;
+      httpStatus: Double;
     }>
   >;
 }

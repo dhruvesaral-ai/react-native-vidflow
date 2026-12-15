@@ -206,22 +206,26 @@ export function classifyLicenseState(
 export function createRenewalGuard(cooldownMs = 10000) {
   let inflight: Promise<boolean> | null = null;
   let lastAttemptAt = 0;
+  let generation = 0;
 
   return {
     isPending: () => inflight !== null,
     reset: () => {
+      generation++;
       inflight = null;
       lastAttemptAt = 0;
     },
-    run: async (task: () => Promise<boolean>, force = false): Promise<boolean> => {
+    run: async (task: (isCurrent: () => boolean) => Promise<boolean>, force = false): Promise<boolean> => {
       if (inflight) return inflight;
       const now = Date.now();
       if (!force && lastAttemptAt > 0 && now - lastAttemptAt < cooldownMs) {
         return false;
       }
       lastAttemptAt = now;
-      inflight = task().finally(() => {
-        inflight = null;
+      const ticket = generation;
+      const current = () => ticket === generation;
+      inflight = task(current).then((result) => current() && result).finally(() => {
+        if (current()) inflight = null;
       });
       return inflight;
     },

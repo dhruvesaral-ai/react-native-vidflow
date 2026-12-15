@@ -130,6 +130,13 @@ export class ProgressManager {
     return now - this.lastSavedAt >= intervalMs;
   }
 
+  // Bind storage and identity at mount, before the next source replaces the props.
+  sessionSaver(config?: ResumePlaybackConfig) {
+    const owner = config?.enabled ? { ...config } : null;
+    return async (position: number, duration: number, ranges: WatchRange[]) =>
+      owner && position > 0 ? this.save(owner, position, duration, ranges) : null;
+  }
+
   async save(
     config: ResumePlaybackConfig,
     position: number,

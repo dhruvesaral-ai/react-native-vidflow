@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { palette } from './appearance';
 import { Overlay, type ControlConfig } from './Overlay';
 import { defaults, idle, type Playback, type Track, type Tracks } from './playback';
@@ -442,6 +442,7 @@ function Session({
   const [resumePrompt, setResumePrompt] = useState<WatchProgress | null>(null);
   const pendingRestorePosition = useRef<number | null>(null);
   const restoredForSource = useRef(false);
+  const attemptedAuthRefresh = useRef(false);
   const pendingRecoverySeek = useRef<number | null>(null);
   const lastPlaybackRef = useRef<Playback>(idle);
   const [castConnected, setCastConnected] = useState(false);
@@ -453,7 +454,7 @@ function Session({
     atLiveEdge: false,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     analyticsEngine.configure(analytics);
   }, [analytics, analyticsEngine]);
 
@@ -553,18 +554,11 @@ function Session({
   }, [selectedExtSubId, effectiveSubtitles]);
 
   // Source change reset + resume load + analytics session start
-  useEffect(() => {
-    if (resumePlayback?.enabled && lastPlaybackRef.current.position > 0) {
-      void progressManager
-        .save(
-          resumePlayback,
-          lastPlaybackRef.current.position,
-          lastPlaybackRef.current.duration,
-          analyticsEngine.getSnapshot().watchedRanges
-        )
-        .catch(() => {});
-    }
-
+  useLayoutEffect(() => {
+    let active = true;
+    const saveOutgoing = progressManager.sessionSaver(resumePlayback);
+    attemptedAuthRefresh.current = false;
+    pendingRecoverySeek.current = null;
     report(idle);
     lastPlaybackRef.current = idle;
     set(defaults);
@@ -583,16 +577,15 @@ function Session({
     pendingRestorePosition.current = null;
     setResumePrompt(null);
 
-    analyticsEngine.startSession(mediaId, activeSource.type);
+    analyticsEngine.startSession(mediaId, effectiveSource.type);
 
     if (resumePlayback?.enabled) {
-      let active = true;
       progressManager
         .load(resumePlayback)
         .then((saved) => {
           if (!active || !saved) return;
           if (saved.watchedRanges?.length) {
-            // Preserve watched history when returning to the media item
+            analyticsEngine.restoreWatchedRanges(saved.watchedRanges);
           }
           if (
             isResumableProgress(
@@ -614,33 +607,23 @@ function Session({
         .catch((err) => {
           if (active) ui.onProgressStorageError?.(err);
         });
-      return () => {
-        active = false;
-        analyticsEngine.endSession();
-      };
     }
 
     return () => {
+      active = false;
+      renewalGuard.reset();
+      tokenManager.onSourceChanged();
+      retryCoordinator.cancel();
+      const { position, duration } = lastPlaybackRef.current;
+      if (position > 0) {
+        void saveOutgoing(position, duration,
+          analyticsEngine.getSnapshot().watchedRanges
+        ).catch((err) => ui.onProgressStorageError?.(err));
+      }
       analyticsEngine.endSession();
     };
-  }, [baseConfig]);
-
-  // Save watch progress on unmount / background / pause
-  useEffect(() => {
-    return () => {
-      retryCoordinator.cancel();
-      if (resumePlayback?.enabled && lastPlaybackRef.current.position > 0) {
-        void progressManager
-          .save(
-            resumePlayback,
-            lastPlaybackRef.current.position,
-            lastPlaybackRef.current.duration,
-            analyticsEngine.getSnapshot().watchedRanges
-          )
-          .catch(() => {});
-      }
-    };
-  }, [resumePlayback, progressManager, analyticsEngine, retryCoordinator]);
+  }, [baseConfig, mediaId, resumePlayback?.enabled, resumePlayback?.accountId,
+      resumePlayback?.contentRevision, resumePlayback?.mediaId]);
 
   // Configure repeat/loop
   const repeatJson = useMemo(() => {
@@ -700,9 +683,10 @@ function Session({
     async (reason: 'expiring' | 'expired', force = false): Promise<boolean> => {
       const handler = licenseOptions?.onRenewLicense;
       if (!handler) return false;
-      return renewalGuard.run(async () => {
+      return renewalGuard.run(async (isCurrent) => {
         try {
           const result = await handler({ reason, videoId });
+          if (!isCurrent()) return false;
           if (activeSource.type === 'offline') {
             if (result && typeof result === 'object' && 'uri' in result) {
               await VidFlowDownload.renewLicense({
@@ -711,6 +695,7 @@ function Session({
                 type: result.type,
                 drm: result.drm,
               });
+              if (!isCurrent()) return false;
             }
             bump((v) => v + 1);
           } else if (result && typeof result === 'object') {
@@ -987,6 +972,7 @@ function Session({
       },
       stop: () => sendCommand('stop'),
       release: () => {
+        renewalGuard.reset();
         retryCoordinator.cancel();
         tokenManager.cancelAll();
         thumbnailManager.dispose();
@@ -1008,6 +994,7 @@ function Session({
   ]);
 
   const retry = () => {
+    attemptedAuthRefresh.current = false;
     retryCoordinator.cancel();
     report(idle);
     if (pip) {
@@ -1358,6 +1345,7 @@ function Session({
           });
 
           if (n.state === 'playing') {
+            attemptedAuthRefresh.current = false;
             if (prev.state !== 'playing') {
               analyticsEngine.onReadyOrPlaying(true, n.position, n.duration, isLive);
               if (pendingRecoverySeek.current !== null) {
@@ -1434,12 +1422,14 @@ function Session({
           } else if (n.state === 'error' && prev.state !== 'error') {
             const structured = classifyNativeError(n.error, Platform.OS === 'ios' ? 'ios' : 'android', {
               mediaId,
+              httpStatus: n.httpStatus || undefined,
               retryCount: retryCoordinator.retryCount,
             });
             analyticsEngine.onError(structured.code, structured.category);
             ui.onError?.(structured);
 
-            if (structured.category === 'AUTHENTICATION' && tokenProvider) {
+            if (structured.category === 'AUTHENTICATION' && tokenProvider && !attemptedAuthRefresh.current) {
+              attemptedAuthRefresh.current = true;
               void runTokenRefresh('AUTHORIZATION_FAILED');
             } else if (structured.category === 'LICENSE_EXPIRED') {
               ui.onLicenseRenewalRequired?.();

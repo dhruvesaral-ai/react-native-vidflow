@@ -335,7 +335,15 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
 
     public void onPlayerError(PlaybackException e) {
         security.handlePlaybackError(e);
-        emit("error", e.getErrorCodeName());
+        int status = 0;
+        Throwable cause = e;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
+            if (cause instanceof androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) {
+                status = ((androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) cause).responseCode;
+                break;
+            }
+        }
+        emit("error", e.getErrorCodeName(), status);
     }
 
     public void onPlaybackStateChanged(int state) {
@@ -386,6 +394,10 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
     }
 
     private void emit(String state, String error) {
+        emit(state, error, 0);
+    }
+
+    private void emit(String state, String error, int status) {
         if (disposed || player == null) return;
         VidFlowLive.Snapshot live = VidFlowLive.read(player);
         WritableMap data = Arguments.createMap();
@@ -393,6 +405,7 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         data.putDouble("buffered", Math.max(0, player.getBufferedPosition()) / 1000d);
         data.putString("tracks", "");
         data.putString("error", error);
+        data.putDouble("httpStatus", status);
         data.putDouble("position", Math.max(0, player.getCurrentPosition()) / 1000d);
         data.putDouble("duration", Math.max(0, player.getDuration()) / 1000d);
         data.putBoolean("isLive", live.isLive);

@@ -195,7 +195,10 @@ export function Overlay(p: Props) {
   const [rail, setRail] = useState(w - 32);
   const opacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
   const flash = useRef(new Animated.Value(1)).current;
-  const timers = useRef({ tap: 0, hud: 0 }).current;
+  const timers = useRef<{
+    tap?: ReturnType<typeof setTimeout>;
+    hud?: ReturnType<typeof setTimeout>;
+  }>({}).current;
   const touch = useRef({
     x: 0,
     y: 0,
@@ -246,8 +249,8 @@ export function Overlay(p: Props) {
       live = false;
       screen.remove();
       sub.remove();
-      clearTimeout(timers.tap);
-      clearTimeout(timers.hud);
+      if (timers.tap) clearTimeout(timers.tap);
+      if (timers.hud) clearTimeout(timers.hud);
     };
   }, []);
   useEffect(() => {
@@ -291,7 +294,7 @@ export function Overlay(p: Props) {
   }, [visible, reduce, opacity]);
   function hint(info: Feedback) {
     setFeedback(info);
-    clearTimeout(timers.hud);
+    if (timers.hud) clearTimeout(timers.hud);
     flash.stopAnimation();
     flash.setValue(1);
     timers.hud = setTimeout(
@@ -321,7 +324,7 @@ export function Overlay(p: Props) {
       dy = touch.y - ev.nativeEvent.locationY;
     if (!gestures || locked) return;
     if (d) {
-      clearTimeout(timers.tap);
+      if (timers.tap) clearTimeout(timers.tap);
       touch.moved = true;
       if (!touch.dist) touch.dist = d;
       if (Math.abs(d - touch.dist) > 24) {
@@ -332,7 +335,7 @@ export function Overlay(p: Props) {
       }
     } else if (!touch.dist && Math.abs(dy) > 8) {
       touch.moved = true;
-      clearTimeout(timers.tap);
+      if (timers.tap) clearTimeout(timers.tap);
       const value = clamp(touch.initial + dy / (h * 0.72));
       update({ [touch.side]: value });
       hint({ kind: touch.side, label: Math.round(value * 100) + '%', value });
@@ -348,14 +351,14 @@ export function Overlay(p: Props) {
     const now = Date.now(),
       left = touch.x < w / 2;
     if (gestures && duration > 0 && now - touch.last < 300 && touch.left === left) {
-      clearTimeout(timers.tap);
+      if (timers.tap) clearTimeout(timers.tap);
       touch.last = 0;
       go(e.position + (left ? -10 : 10));
       hint({ kind: left ? 'rewind' : 'forward', label: '10 s' });
     } else {
       touch.last = now;
       touch.left = left;
-      clearTimeout(timers.tap);
+      if (timers.tap) clearTimeout(timers.tap);
       timers.tap = setTimeout(() => show((v) => !v), gestures ? 300 : 0);
     }
   }
@@ -382,7 +385,7 @@ export function Overlay(p: Props) {
       </Tap>
     );
   const setting = (name: Panel) => {
-    clearTimeout(timers.tap);
+    if (timers.tap) clearTimeout(timers.tap);
     open(name);
     reset();
   };

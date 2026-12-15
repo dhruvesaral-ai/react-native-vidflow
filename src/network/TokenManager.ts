@@ -39,7 +39,11 @@ export class TokenManager {
     }
     if (!this.provider || typeof expiresAtMs !== 'number' || !Number.isFinite(expiresAtMs)) return;
     const leadMs = Math.max(5000, (this.provider.refreshBeforeExpirySeconds ?? 120) * 1000);
-    const delayMs = Math.max(0, expiresAtMs - Date.now() - leadMs);
+    const remaining = expiresAtMs - Date.now();
+    // Already expired or too short for a useful proactive renewal.
+    if (remaining <= 5000) return;
+    const delayMs = Math.max(5000, remaining - Math.min(leadMs, remaining / 2));
+    if (delayMs > 2147483647) return;
     const gen = this.generation;
     this.proactiveTimer = setTimeout(() => {
       this.proactiveTimer = null;
@@ -73,12 +77,14 @@ export class TokenManager {
         return result ?? null;
       } finally {
         clearTimeout(timer);
-        if (this.controller === controller) this.controller = null;
-        this.inflight = null;
+        if (this.controller === controller) {
+          this.controller = null;
+          this.inflight = null;
+        }
       }
     })();
 
-    this.inflight = task;
+    if (this.controller === controller) this.inflight = task;
     return task;
   }
 }

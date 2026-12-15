@@ -168,3 +168,15 @@ test('analytics milestones deduplicate, live streams skip VOD completion, and se
   engine.onProgress(70, 0, true);
   assert.equal(engine.getSnapshot().completionPercentage, 0);
 });
+
+test('restored coverage merges with recent history without adding wall time', () => {
+  const engine = new engineMod.AnalyticsEngine('android');
+  engine.configure({enabled:true});
+  engine.startSession('A','hls');
+  engine.restoreWatchedRanges([{start:0,end:30}]);
+  engine.restoreWatchedRanges([{start:20,end:50}]);
+  assert.deepEqual(engine.getSnapshot().watchedRanges, [{start:0,end:50}]);
+  assert.equal(engine.getSnapshot().watchTime, 0);
+  engine.startSession('B','hls');
+  assert.deepEqual(engine.getSnapshot().watchedRanges, []);
+});
