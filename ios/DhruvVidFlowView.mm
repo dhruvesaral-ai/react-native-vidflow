@@ -495,7 +495,16 @@ static int VFStatus;
             _progressIntervalSec = nextInterval;
             if (_player.currentItem) [self installTimeObserver];
         }
-        [self applyPreferences];
+        NSMutableDictionary *before = [old mutableCopy];
+        NSMutableDictionary *after = [_prefs mutableCopy];
+        [before removeObjectsForKeys:@[@"volume", @"muted"]];
+        [after removeObjectsForKeys:@[@"volume", @"muted"]];
+        if (old && [before isEqualToDictionary:after]) {
+            player.muted = [_prefs[@"muted"] boolValue];
+            player.volume = _prefs[@"volume"] ? MAX(0.f, MIN(1.f, [_prefs[@"volume"] floatValue])) : 1.f;
+        } else {
+            [self applyPreferences];
+        }
         if (old && ![old[@"fit"] isEqual:_prefs[@"fit"]]) {
             _controller.videoGravity = [_prefs[@"fit"] isEqual:@"fill"] ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
         }

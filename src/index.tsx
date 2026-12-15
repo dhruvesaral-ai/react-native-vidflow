@@ -72,6 +72,7 @@ import type {
 } from './types/phase6';
 import {
   View,
+  Animated,
   StyleSheet,
   Platform,
   StatusBar,
@@ -1223,14 +1224,22 @@ function Session({
     }
   };
 
+  const [brightnessLevel] = useState(() => new Animated.Value(options.brightness));
+  useLayoutEffect(() => {
+    brightnessLevel.setValue(options.brightness);
+  }, [brightnessLevel, options.brightness, baseConfig]);
+  const dimOpacity = useMemo(() =>
+    brightnessLevel.interpolate({inputRange: [0, 1], outputRange: [0.92, 0]}), [brightnessLevel]);
+  const progressIntervalMs = (analytics?.progressInterval ?? 1) * 1000;
   const prefs = JSON.stringify({
     ...options,
+    brightness: undefined,
     muted,
     preferredAudioLanguage: preferredAudioLang,
     quality: networkTarget.maxHeight,
     minHeight: networkTarget.minHeight,
     maxBitrate: networkTarget.maxBitrate,
-    progressIntervalMs: (analytics?.progressInterval ?? 1) * 1000,
+    progressIntervalMs,
   });
   const securityJson = JSON.stringify(secPolicy);
   const inAndroidPip = pip && Platform.OS === 'android';
@@ -1454,15 +1463,13 @@ function Session({
           }
         }}
       />
-      {options.brightness < 1 && (
-        <View
-          pointerEvents="none"
-          style={[
-            StyleSheet.absoluteFill,
-            { backgroundColor: palette.background, opacity: (1 - options.brightness) * 0.92 },
-          ]}
-        />
-      )}
+      <Animated.View
+        pointerEvents="none"
+        style={[StyleSheet.absoluteFill, {
+          backgroundColor: palette.background,
+          opacity: dimOpacity,
+        }]}
+      />
       {!inAndroidPip && !securityBlock.shouldObscure && (
         <WatermarkLayer
           watermarks={watermarks}
@@ -1550,6 +1557,8 @@ function Session({
           insets={activeInsets}
           player={player}
           event={event}
+          brightnessLevel={brightnessLevel}
+          progressIntervalMs={progressIntervalMs}
           options={options}
           update={(patch) => set((v) => ({ ...v, ...patch }))}
           retry={retry}

@@ -165,15 +165,17 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
                 || !next.optString("preferredAudioLanguage").equals(prefs.optString("preferredAudioLanguage"))
                 || next.optInt("quality") != prefs.optInt("quality")
                 || next.optInt("minHeight") != prefs.optInt("minHeight")
-                || next.optInt("maxBitrate") != prefs.optInt("maxBitrate")
-                || next.optBoolean("muted") != prefs.optBoolean("muted")
+                || next.optInt("maxBitrate") != prefs.optInt("maxBitrate");
+            boolean sound = next.optBoolean("muted") != prefs.optBoolean("muted")
                 || Double.compare(next.optDouble("volume", 1), prefs.optDouble("volume", 1)) != 0;
+            boolean resize = !next.optString("fit").equals(prefs.optString("fit"));
             prefs = next;
             progressIntervalMs = Math.max(250, Math.min(10000, prefs.optInt("progressIntervalMs", 1000)));
-            setResizeMode("fill".equals(prefs.optString("fit"))
+            if (resize) setResizeMode("fill".equals(prefs.optString("fit"))
                 ? androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 : androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
             if (change) VidFlowTracks.apply(player, prefs);
+            else if (sound) VidFlowTracks.applyVolume(player, prefs);
         } catch (JSONException ignored) {}
     }
 

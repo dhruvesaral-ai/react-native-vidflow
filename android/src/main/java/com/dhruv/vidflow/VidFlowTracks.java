@@ -59,12 +59,17 @@ final class VidFlowTracks {
         }
     }
 
-    static void apply(ExoPlayer player, JSONObject prefs) {
+    static void applyVolume(ExoPlayer player, JSONObject prefs) {
         if (player == null || prefs == null) return;
         boolean muted = prefs.optBoolean("muted", false);
         float volume = (float) Math.max(0d, Math.min(1d, prefs.optDouble("volume", 1d)));
         player.setVolume(muted ? 0f : volume);
 
+    }
+
+    static void apply(ExoPlayer player, JSONObject prefs) {
+        if (player == null || prefs == null) return;
+        applyVolume(player, prefs);
         int maxHeight = prefs.optInt("quality", 0);
         int minHeight = prefs.optInt("minHeight", 0);
         int maxBitrate = prefs.optInt("maxBitrate", 0);

@@ -12,6 +12,8 @@ import {
   View,
 } from 'react-native';
 import { Icon, IconName, IconRenderer, palette, PlayerTheme, Shade } from './appearance';
+import { motionNow, verticalLevel } from './motion';
+import { PlaybackClock, useTimeline } from './components/TimelineMotion';
 import { LiveIndicator } from './components/LiveIndicator';
 import { ThumbnailPreview } from './components/ThumbnailPreview';
 import {
@@ -69,6 +71,8 @@ type Props = ControlConfig & {
   width: number;
   height: number;
   options: Options;
+  brightnessLevel?: Animated.Value;
+  progressIntervalMs?: number;
   update: (patch: Partial<Options>) => void;
   retry: () => void;
   onSeek?: (from: number, to: number) => void;
@@ -187,6 +191,8 @@ export function Overlay(p: Props) {
   const [panel, open] = useState<Panel | undefined>(preview?.panel);
   const [feedback, setFeedback] = useState<Feedback | undefined>(preview?.feedback);
   const [seek, setSeek] = useState<number | undefined>(preview?.seek);
+  const [pending, setPending] = useState<number | undefined>();
+  const [level] = useState(() => new Animated.Value(preview?.feedback?.value ?? 0));
   const [seekX, setSeekX] = useState<number>(0);
   const [gestures, enable] = useState(true);
   const [reduce, motion] = useState(true);
@@ -198,11 +204,15 @@ export function Overlay(p: Props) {
   const timers = useRef<{
     tap?: ReturnType<typeof setTimeout>;
     hud?: ReturnType<typeof setTimeout>;
+    seek?: ReturnType<typeof setTimeout>;
   }>({}).current;
   const touch = useRef({
     x: 0,
     y: 0,
     initial: 0,
+    level: 0,
+    adjusting: false,
+    lastUpdate: 0,
     side: 'volume' as 'brightness' | 'volume',
     dist: 0,
     moved: false,
@@ -210,7 +220,30 @@ export function Overlay(p: Props) {
     left: false,
   }).current;
   const duration = e.duration || 0,
-    position = seek ?? e.position;
+    position = seek ?? pending ?? e.position;
+  const interval = p.progressIntervalMs ?? 1000;
+  const running = visible && !panel && !locked && !feedback && !preview &&
+    !player.paused && e.state === 'playing' && seek === undefined && pending === undefined;
+  const rate = running ? player.speed : 0;
+  const {played, loaded} = useTimeline(position, duration, rate, interval,
+    seek !== undefined && !preview, e.buffered || 0);
+  const shifts = React.useMemo(() => {
+    const pixels = (v: Animated.Value, start: number, end: number) =>
+      v.interpolate({inputRange: [0, 1], outputRange: [start, end], extrapolate: 'clamp'});
+    return {
+      volume: pixels(level, small ? 68 : 114, 0),
+      played: pixels(played, -rail, 0),
+      thumb: pixels(played, 0, rail),
+      loaded: pixels(loaded, -rail, 0),
+    };
+  }, [level, loaded, played, rail, small]);
+  useEffect(() => {
+    if (pending !== undefined && (Math.abs(e.position - pending) < Math.max(1, player.speed * interval / 1000) ||
+        e.state === 'error' || e.state === 'ended')) setPending(undefined);
+  }, [e.position, e.state, pending, interval, player.speed]);
+  useEffect(() => {
+    if (!duration) { setPending(undefined); setSeek(undefined); }
+  }, [duration]);
   const finished = e.state === 'ended',
     error = e.state === 'error',
     busy = e.state === 'buffering' || e.state === 'loading';
@@ -223,6 +256,10 @@ export function Overlay(p: Props) {
   const reset = () => wake((v) => v + 1);
   const go = (at: number) => {
     const target = clamp(at, duration);
+    // Hold the released thumb until the native seek reaches its destination.
+    setPending(target);
+    if (timers.seek) clearTimeout(timers.seek);
+    timers.seek = setTimeout(() => setPending(undefined), Math.max(1500, interval + 500));
     p.onSeek?.(e.position, target);
     player.seekTo(target);
     reset();
@@ -251,6 +288,9 @@ export function Overlay(p: Props) {
       sub.remove();
       if (timers.tap) clearTimeout(timers.tap);
       if (timers.hud) clearTimeout(timers.hud);
+      if (timers.seek) clearTimeout(timers.seek);
+      flash.stopAnimation();
+      opacity.stopAnimation();
     };
   }, []);
   useEffect(() => {
@@ -295,8 +335,11 @@ export function Overlay(p: Props) {
   function hint(info: Feedback) {
     setFeedback(info);
     if (timers.hud) clearTimeout(timers.hud);
-    flash.stopAnimation();
-    flash.setValue(1);
+    if (!feedback || !touch.adjusting) {
+      flash.stopAnimation();
+      flash.setValue(1);
+    }
+    if (touch.adjusting) return;
     timers.hud = setTimeout(
       () =>
         Animated.timing(flash, {
@@ -315,6 +358,8 @@ export function Overlay(p: Props) {
     touch.y = a.locationY;
     touch.side = touch.x < w / 2 ? 'brightness' : 'volume';
     touch.initial = o[touch.side];
+    touch.lastUpdate = 0;
+    touch.adjusting = false;
     touch.dist = distance(ev);
     touch.moved = false;
     reset();
@@ -324,6 +369,7 @@ export function Overlay(p: Props) {
       dy = touch.y - ev.nativeEvent.locationY;
     if (!gestures || locked) return;
     if (d) {
+      finishLevel();
       if (timers.tap) clearTimeout(timers.tap);
       touch.moved = true;
       if (!touch.dist) touch.dist = d;
@@ -333,15 +379,36 @@ export function Overlay(p: Props) {
         hint({ kind: 'fit', label: fit === 'fit' ? 'Fit' : 'Fill' });
         touch.dist = d;
       }
-    } else if (!touch.dist && Math.abs(dy) > 8) {
+    } else if (!touch.dist && (touch.adjusting || Math.abs(dy) > 8)) {
       touch.moved = true;
       if (timers.tap) clearTimeout(timers.tap);
-      const value = clamp(touch.initial + dy / (h * 0.72));
-      update({ [touch.side]: value });
-      hint({ kind: touch.side, label: Math.round(value * 100) + '%', value });
+      const value = verticalLevel(touch.initial, dy, h);
+      const now = motionNow();
+      if (!touch.adjusting) {
+        flash.stopAnimation();
+        flash.setValue(1);
+      }
+      touch.adjusting = true;
+      touch.level = value;
+      level.setValue(value);
+      if (touch.side === 'brightness') p.brightnessLevel?.setValue(value);
+      // Only the meter and dimmer need every touch sample.
+      if (!touch.lastUpdate || now - touch.lastUpdate >= 32) {
+        touch.lastUpdate = now;
+        if (touch.side === 'volume') update({volume: value});
+        hint({kind: touch.side, label: Math.round(value * 100) + '%', value});
+      }
     }
   }
+  function finishLevel() {
+    if (!touch.adjusting) return;
+    touch.adjusting = false;
+    const value = touch.level;
+    update({[touch.side]: value});
+    hint({kind: touch.side, label: Math.round(value * 100) + '%', value});
+  }
   function end() {
+    finishLevel();
     if (locked) {
       show(true);
       reset();
@@ -614,7 +681,22 @@ export function Overlay(p: Props) {
     fontSize: small ? 12 : 14,
     fontVariant: ['tabular-nums'] as ['tabular-nums'],
   };
-  const progress = duration > 0 ? clamp(position / duration) : 0;
+  const lastPreview = useRef(-Infinity);
+  const lastLabel = useRef(-Infinity);
+  function scrub(ev: GestureResponderEvent, initial = false) {
+    const time = seekAt(ev);
+    played.setValue(duration > 0 ? time / duration : 0);
+    const now = motionNow();
+    if (initial || now - lastLabel.current >= 32) {
+      lastLabel.current = now;
+      setSeek(time);
+      setSeekX(pad + (inset?.left || 0) + 8 + clamp(ev.nativeEvent.locationX, rail));
+    }
+    if (initial || now - lastPreview.current >= 80) {
+      lastPreview.current = now;
+      p.onScrubThumbnail?.(time);
+    }
+  }
   const centerSize = small ? 52 : 72;
   function skip(left: boolean) {
     const name = left ? 'rewind' : 'forward';
@@ -661,6 +743,7 @@ export function Overlay(p: Props) {
         onResponderRelease={end}
         onResponderTerminationRequest={() => !locked && !touch.moved}
         onResponderTerminate={() => {
+          finishLevel();
           touch.moved = true;
         }}
       />
@@ -737,7 +820,7 @@ export function Overlay(p: Props) {
                   pointerEvents="box-none"
                 >
                   <Text style={timeStyle}>
-                    {clock(position)}
+                    <PlaybackClock position={position} speed={rate} duration={duration} interval={interval} />
                     <Text style={{ color: t.secondary }}> / {clock(duration)}</Text>
                     {p.loopCount && p.loopCount > 0 ? (
                       <Text style={{ color: t.accent }}>  ↻ {p.loopCount}</Text>
@@ -787,18 +870,9 @@ export function Overlay(p: Props) {
                     go(position + (a.nativeEvent.actionName === 'increment' ? 10 : -10))
                   }
                   onStartShouldSetResponder={() => duration > 0}
-                  onResponderGrant={(ev) => {
-                    const t = seekAt(ev);
-                    setSeek(t);
-                    setSeekX(pad + (inset?.left || 0) + 8 + ev.nativeEvent.locationX);
-                    p.onScrubThumbnail?.(t);
-                  }}
-                  onResponderMove={(ev) => {
-                    const t = seekAt(ev);
-                    setSeek(t);
-                    setSeekX(pad + (inset?.left || 0) + 8 + ev.nativeEvent.locationX);
-                    p.onScrubThumbnail?.(t);
-                  }}
+                  onResponderGrant={(ev) => scrub(ev, true)}
+                  onResponderMove={(ev) => scrub(ev)}
+                  onResponderTerminationRequest={() => false}
                   onResponderRelease={(ev) => {
                     go(seekAt(ev));
                     setSeek(undefined);
@@ -809,27 +883,16 @@ export function Overlay(p: Props) {
                     style={{ height: 4, borderRadius: 3, backgroundColor: t.track }}
                     pointerEvents="none"
                   >
-                    <View
-                      style={[
-                        fill,
-                        {
-                          width: ((duration > 0 ? clamp((e.buffered || 0) / duration) * 100 : 0) +
-                            '%') as any,
-                          backgroundColor: t.buffer,
-                          borderRadius: 3,
-                        },
-                      ]}
-                    />
-                    <View
-                      style={[
-                        fill,
-                        {
-                          width: (progress * 100 + '%') as any,
-                          backgroundColor: t.accent,
-                          borderRadius: 3,
-                        },
-                      ]}
-                    />
+                    <View style={[fill, {overflow: 'hidden', borderRadius: 3}]}>
+                      <Animated.View style={[fill, {
+                        backgroundColor: t.buffer,
+                        transform: [{translateX: shifts.loaded}],
+                      }]} />
+                      <Animated.View style={[fill, {
+                        backgroundColor: t.accent,
+                        transform: [{translateX: shifts.played}],
+                      }]} />
+                    </View>
                     {p.loopRange && duration > 0 && (
                       <>
                         <View
@@ -883,10 +946,11 @@ export function Overlay(p: Props) {
                           }}
                         />
                       ))}
-                    <View
+                    <Animated.View
                       style={{
                         position: 'absolute',
-                        left: (progress * 100 + '%') as any,
+                        left: 0,
+                        transform: [{translateX: shifts.thumb}],
                         top: -4,
                         marginLeft: -6,
                         width: 12,
@@ -1036,13 +1100,14 @@ export function Overlay(p: Props) {
                   height: small ? 68 : 114,
                   width: 5,
                   borderRadius: 3,
-                  justifyContent: 'flex-end',
+                  overflow: 'hidden',
                   backgroundColor: t.track,
                 }}
               >
-                <View
+                <Animated.View
                   style={{
-                    height: (feedback.value * 100 + '%') as any,
+                    ...fill,
+                    transform: [{translateY: shifts.volume}],
                     backgroundColor: t.text,
                     borderRadius: 3,
                   }}
