@@ -32,7 +32,70 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         c.addLifecycleEventListener(this);
     }
 
+    private JSONObject prefs = new JSONObject();
+    private String tracks = "";
     private int generation;
+
+    void configure(String json) {
+        try {
+            JSONObject next = new JSONObject(json==null?"{}":json);
+            boolean change = !next.optString("audio").equals(prefs.optString("audio")) ||
+                !next.optString("subtitles").equals(prefs.optString("subtitles")) ||
+                next.optInt("quality")!=prefs.optInt("quality");
+            prefs=next;
+            player.setVolume((float)prefs.optDouble("volume",1));
+            setResizeMode("fill".equals(prefs.optString("fit")) ?
+                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM :
+                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT);
+            if (change) selectTracks();
+        } catch(JSONException ignored) { }
+    }
+
+    private void selectTracks() {
+        int max=prefs.optInt("quality");
+        String audio=prefs.optString("audio","auto"),sub=prefs.optString("subtitles","off");
+        TrackSelectionParameters.Builder b=player.getTrackSelectionParameters().buildUpon()
+            .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT,"off".equals(sub))
+            .setMaxVideoSize(Integer.MAX_VALUE,max>0?max:Integer.MAX_VALUE);
+        int groupIndex=0;
+        for(Tracks.Group g:player.getCurrentTracks().getGroups()){
+            for(int i=0;i<g.length;i++){
+                String id=groupIndex+":"+i;
+                if(g.isTrackSupported(i)&&((g.getType()==C.TRACK_TYPE_AUDIO&&audio.equals(id))||
+                    (g.getType()==C.TRACK_TYPE_TEXT&&sub.equals(id)))){
+                    b.setOverrideForType(new TrackSelectionOverride(g.getMediaTrackGroup(),i));
+                }
+            }
+            groupIndex++;
+        }
+        player.setTrackSelectionParameters(b.build());
+    }
+
+    @Override public void onTracksChanged(Tracks groups) {
+        JSONArray heights=new JSONArray(),audio=new JSONArray(),subs=new JSONArray();
+        int groupIndex=0;
+        try {
+            for(Tracks.Group g:groups.getGroups()){
+                for(int i=0;i<g.length;i++){
+                    if(!g.isTrackSupported(i))continue;
+                    Format f=g.getTrackFormat(i);
+                    if(g.getType()==C.TRACK_TYPE_VIDEO && f.height>0) heights.put(f.height);
+                    if(g.getType()!=C.TRACK_TYPE_AUDIO && g.getType()!=C.TRACK_TYPE_TEXT)continue;
+                    JSONArray list=g.getType()==C.TRACK_TYPE_AUDIO?audio:subs;
+                    String label=f.label;
+                    if(label==null && f.language!=null)label=java.util.Locale.forLanguageTag(f.language).getDisplayLanguage();
+                    list.put(new JSONObject().put("id",groupIndex+":"+i)
+                        .put("label",label==null || label.isEmpty()?"Track "+(list.length()+1):label));
+                }
+                groupIndex++;
+            }
+            tracks=new JSONObject().put("heights",heights).put("audio",audio).put("subtitles",subs).toString();
+            if(player.getPlaybackState()==Player.STATE_READY)emit(player.isPlaying()?"playing":"paused","");
+        } catch(JSONException ignored) { tracks=""; }
+    }
+    @Override public void onPositionDiscontinuity(Player.PositionInfo before,Player.PositionInfo after,int reason) {
+        if(reason==Player.DISCONTINUITY_REASON_SEEK)emit(player.isPlaying()?"playing":"paused","");
+    }
 
     void load(String raw) {
         int ticket=++generation;
@@ -108,6 +171,8 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         if (disposed || dispatcher==null || getId()==NO_ID) return;
         WritableMap data = Arguments.createMap();
         data.putString("state",state);
+        data.putDouble("buffered",Math.max(0,player.getBufferedPosition())/1000d);
+        data.putString("tracks",tracks);
         data.putString("error",error);
         data.putDouble("position",Math.max(0,player.getCurrentPosition())/1000d);
         data.putDouble("duration",Math.max(0,player.getDuration())/1000d);
@@ -121,4 +186,3 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         protected WritableMap getEventData() { return data; }
     }
 }
-

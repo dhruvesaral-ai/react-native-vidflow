@@ -1,77 +1,293 @@
-# @dhruv_codess/react-native-vidflow
+# VidFlow for React Native
 
-Experimental 0.1.0-beta.1 player for React Native 0.79 with Fabric. The host owns authentication and supplies short-lived stream and license credentials. No eSaral APIs or stored downloads are accessed.
+Play HTTPS video on Android and iOS with one React Native component. Use VidFlow’s touch controls, switch to the platform player controls, or build your own interface with a hook.
 
-## Install
+![Landscape player with playback controls, chapter markers, and a buffered timeline](./docs/previews/landscape.webp)
 
-`npm install @dhruv_codess/react-native-vidflow@beta`
+**Beta** for React Native’s New Architecture, written in TypeScript and licensed under MIT.
 
-Enable the New Architecture and rebuild your app. For iOS, install pods on macOS first. This beta has no device playback verification. The iOS code has not been compiled. Offline playback and downloads are experimental.
+[Installation](#installation) | [Quick start](#quick-start) | [Previews](#previews) | [Controls](#controls) | [Offline playback](#offline-playback) | [DRM](#drm) | [Troubleshooting](#troubleshooting)
 
-## Try the playground from the source checkout
+## Installation
 
-The npm tarball excludes the example app.
+The package targets React Native 0.79 or later, React 19 or later, and the New Architecture (Fabric and TurboModules). It includes native code. Use a native build or a custom development client. Expo Go cannot load the module.
 
-Install Node 20 or later and the React Native 0.79 native prerequisites. From this directory run `npm install`, `npm run typecheck` and `npm test`. In `example` run `npm install` followed by `npm start`. Use another terminal in example for `npm run android`. For iOS use a Mac, run `bundle install`, `cd ios && bundle exec pod install`, then `npm run ios` from example.
+Once the beta is published, run the following in your app directory.
 
-Enter an authorized HTTPS media URL and choose the corresponding format. The playground form is for unencrypted content. Test play, pause, seeking, rate, application backgrounding and switching sources. Verify playback stops when the view unmounts. Test DRM separately on physical devices.
+```sh
+npm install @dhruv_codess/react-native-vidflow@beta react-native-svg@^15.11.2 react-native-safe-area-context@^5.4.0
+```
 
-## Player
+If you already have compatible versions of the two peer dependencies, install only VidFlow. To try a local checkout before publication, run `npm install ../react-native-vidflow` in a neighboring app and install the same peers.
+
+| Platform | Native engine | Clear video | Experimental DRM |
+| --- | --- | --- | --- |
+| Android 7.0+ (API 24) | Media3 ExoPlayer | MP4, HLS, DASH | Widevine with DASH |
+| iOS 15.1+ | AVPlayer | MP4, HLS | FairPlay with HLS |
+
+On Android, rebuild the application with `npx react-native run-android`. On macOS, install pods and rebuild the iOS app.
+
+```sh
+cd ios
+pod install
+cd ..
+npx react-native run-ios
+```
+
+Use `bundle exec pod install` if your project manages CocoaPods with Bundler. Rebuild after native dependency or Codegen changes. Reloading JavaScript alone will not register the native player.
+
+> **Verification status** — The TypeScript checks, automated tests, and isolated Android source compilation have passed. The iOS implementation still needs an Xcode build. Test playback, background downloads, and DRM on physical devices before shipping.
+
+## Quick start
+
+Pass an HTTPS URL for a video you have permission to play. The player starts paused. Tap **Play** to begin.
 
 ```tsx
-import {VidFlowPlayer, useVidFlowPlayer, type Source} from '@dhruv_codess/react-native-vidflow';
+import React from 'react';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { VidFlowPlayer, useVidFlowPlayer } from '@dhruv_codess/react-native-vidflow';
 
-function Lesson({source}: {source: Source}) {
+export default function VideoScreen({ url }: { url: string }) {
   const player = useVidFlowPlayer();
-  return <VidFlowPlayer source={source} player={player} controls style={{aspectRatio:16/9}} />;
+
+  return (
+    <SafeAreaProvider>
+      <VidFlowPlayer
+        player={player}
+        source={{ type: 'mp4', uri: url }}
+        controls
+        style={{ width: '100%', aspectRatio: 16 / 9 }}
+      />
+    </SafeAreaProvider>
+  );
 }
 ```
 
-Use player.play(), pause(), seekTo(seconds) and setSpeed(rate) for custom controls. The onPlayback callback receives state, position and duration in seconds, plus an error code. Native controls are optional. Hosts should use playback events for observed state.
+Use one `SafeAreaProvider` at your app root. Omit the wrapper here if your app already has one. For adaptive streaming, set `type` to `'hls'` for an HLS playlist or `'dash'` for an Android DASH manifest.
 
-| Platform | Clear streaming | Initial DRM adapter |
+## Previews
+
+These are rendered examples of the shared controls using a generated still and sample stream metadata. Available buttons and tracks depend on the source and the callbacks you provide.
+
+![Embedded player with skip buttons, playback speed, and video quality](./docs/previews/embedded.webp)
+
+| Portrait fullscreen | Settings | Video quality |
 | --- | --- | --- |
-| Android Media3 | DASH, HLS, MP4 | Widevine DASH |
-| iOS AVPlayer | HLS, MP4 | FairPlay HLS |
+| ![Portrait player](./docs/previews/portrait.webp) | ![Portrait settings sheet](./docs/previews/portrait-settings.webp) | ![Portrait resolution selector](./docs/previews/portrait-quality.webp) |
 
-The initial adapter uses the DoveRunner pallycon-customdata-v2 header. Pass drm.type, drm.token and drm.licenseUrl. For FairPlay supply drm.certificateUrl and the provider's drm.contentId. Never commit credentials, print the configuration, or include license tokens in analytics. Token refresh and other license protocols are pending.
+| Landscape settings | Playback speed |
+| --- | --- |
+| ![Landscape settings panel](./docs/previews/landscape-settings.webp) | ![Landscape speed selector](./docs/previews/landscape-speed.webp) |
 
-## Offline downloads
+<details>
+<summary>More player states and gestures</summary>
+
+| Seeking | Double-tap skip |
+| --- | --- |
+| ![Seek timestamp](./docs/previews/seek.webp) | ![Skip feedback](./docs/previews/double.webp) |
+| ![Brightness feedback](./docs/previews/brightness.webp) | ![Volume feedback](./docs/previews/volume.webp) |
+| ![Playback controls locked](./docs/previews/locked.webp) | ![Controls hidden](./docs/previews/hidden.webp) |
+| ![Initial loading](./docs/previews/loading.webp) | ![Buffering](./docs/previews/buffering.webp) |
+| ![Connection lost](./docs/previews/network.webp) | ![Playback error](./docs/previews/error.webp) |
+| ![Paused player](./docs/previews/paused.webp) | ![Replay after completion](./docs/previews/ended.webp) |
+
+[Portrait speed selector](./docs/previews/portrait-speed.webp) | [Landscape quality selector](./docs/previews/landscape-quality.webp)
+
+</details>
+
+If your package viewer hides relative images, open `docs/previews` in the installed package or [browse the published beta previews](https://unpkg.com/@dhruv_codess/react-native-vidflow@beta/docs/previews/).
+
+## Controls
+
+| Prop | Behavior |
+| --- | --- |
+| `controls` or `controls={true}` | VidFlow overlay with gestures, timeline, and settings |
+| `controls="native"` | Platform playback controls |
+| `controls={false}` or omitted | Headless player for a custom interface |
+
+### Customize the overlay
 
 ```tsx
-import {VidFlowDownload, useVidFlowDownload, VidFlowPlayer, useVidFlowPlayer} from '@dhruv_codess/react-native-vidflow';
+import React, { useState } from 'react';
+import { View } from 'react-native';
+import { VidFlowPlayer, useVidFlowPlayer, type Source } from '@dhruv_codess/react-native-vidflow';
 
-async function downloadLesson(videoId: string, url: string) {
-  await VidFlowDownload.configure({concurrency: 2, wifiOnly: true});
-  await VidFlowDownload.start({videoId, url, type: 'hls', quality: 720});
+export function Watch({ source, back }: { source: Source; back: () => void }) {
+  const player = useVidFlowPlayer();
+  const [full, setFull] = useState(false);
+
+  return (
+    <View style={{ flex: 1 }}>
+      <VidFlowPlayer
+        source={source}
+        player={player}
+        controls
+        title="Above the Clouds"
+        theme={{ accent: '#3B82F6', fontSize: 15, radius: 16 }}
+        chapters={[
+          { time: 0, title: 'The trail' },
+          { time: 190, title: 'First light' },
+          { time: 365, title: 'The ridge' },
+        ]}
+        onBack={back}
+        fullscreen={full}
+        onFullscreenChange={setFull}
+        style={full ? { flex: 1 } : { width: '100%', aspectRatio: 16 / 9 }}
+      />
+    </View>
+  );
+}
+```
+
+| Prop | What you control |
+| --- | --- |
+| `source`, `player` | Required media source and controller returned by `useVidFlowPlayer()` |
+| `style`, `insets` | Container size and optional safe-area overrides |
+| `title`, `chapters` | Optional title and chapter markers in seconds |
+| `theme` | Colors, font family, font size, panel radius, and icon stroke width |
+| `renderIcon(name, size, color)` | Return a custom icon or return `undefined` to use the default |
+| `hiddenControls`, `autoHideMs` | Hide named controls and change the auto-hide delay |
+| `watermark` | Overlay a React node. A watermark alone cannot prevent capture. |
+| `fullscreen`, `onFullscreenChange` | The app controls layout, orientation, navigation, and system bars |
+| `onBack`, `onPictureInPicture` | Optional host actions. The PiP button requires your own native PiP implementation. |
+| `onPlayback` | Receives state, position, duration, error code, and optional buffered time and tracks |
+
+**Gestures** — Tap to show or hide controls. Double-tap either side to skip ten seconds. Swipe vertically on the left to dim the video or on the right to change player volume. Both adjustments stay within the player. Pinch to switch between fit and fill. Tap a locked screen to reveal the unlock button.
+
+**Tracks** — Quality options come from the stream. Selecting a resolution sets a preferred ceiling. Auto lets the playback engine adapt. Audio and subtitle menus use tracks embedded in the stream.
+
+### Build your own controls
+
+```tsx
+import React from 'react';
+import { Button, View } from 'react-native';
+import { VidFlowPlayer, useVidFlowPlayer, type Source } from '@dhruv_codess/react-native-vidflow';
+
+export function CustomPlayer({ source }: { source: Source }) {
+  const player = useVidFlowPlayer();
+  return (
+    <View>
+      <VidFlowPlayer source={source} player={player} style={{ width: '100%' }} />
+      <Button title={player.paused ? 'Play' : 'Pause'}
+        onPress={player.paused ? player.play : player.pause} />
+      <Button title="Start over" onPress={() => player.seekTo(0)} />
+      <Button title="1.5× speed" onPress={() => player.setSpeed(1.5)} />
+    </View>
+  );
+}
+```
+
+`seekTo` accepts nonnegative seconds. `setSpeed` accepts 0.25 through 3. The built-in menu offers eight presets up to 2×. Use `onPlayback` for observed playback state, including buffering and completion.
+
+## Offline playback
+
+Use a stable, account-scoped ID of 1–128 letters, digits, underscores, or hyphens. Configure the queue before starting a transfer. Start downloads while the app is visible.
+
+```tsx
+import React from 'react';
+import { Text } from 'react-native';
+import {
+  VidFlowDownload, VidFlowPlayer, useVidFlowDownload, useVidFlowPlayer,
+} from '@dhruv_codess/react-native-vidflow';
+
+export async function saveVideo(videoId: string, url: string) {
+  await VidFlowDownload.configure({ concurrency: 2, wifiOnly: true });
+  await VidFlowDownload.start({ videoId, url, type: 'hls', quality: 720 });
 }
 
-function OfflineLesson({videoId}: {videoId: string}) {
+export function SavedVideo({ videoId }: { videoId: string }) {
   const player = useVidFlowPlayer();
   const item = useVidFlowDownload(videoId);
-  if (item.status !== 'completed') return null;
-  return <VidFlowPlayer player={player} controls style={{aspectRatio:16/9}}
-    source={{type:'offline',videoId}} />;
+
+  if (item.error) return <Text>Unable to read download status.</Text>;
+  if (item.status !== 'completed') {
+    return <Text>{item.status ?? 'No download'} {Math.round((item.progress ?? 0) * 100)}%</Text>;
+  }
+  return <VidFlowPlayer player={player} controls style={{ width: '100%' }}
+    source={{ type: 'offline', videoId }} />;
 }
 ```
 
-Use unique, account-scoped IDs of 1–128 letters, numbers, underscores or hyphens. Enforce access in the host before playback and remove private downloads on logout. Use stable URLs that remain valid throughout a download. Native download systems can persist URLs. Keep license credentials out of query strings.
+A resolved `start()` means the transfer was submitted. Wait for `completed` before playing offline. Progress ranges from 0 to 1. Speed is in bytes per second. Estimated time is in seconds or `null` when the total is unknown.
 
-- Call start while the app is visible. Successful resolution means that work was submitted. Check getAll() or the hook for completion. Progress is 0–1, speed is bytes/second and estimatedTime is seconds or null. Adaptive streams may have unknown byte counts. getStorage() returns freeBytes and usedBytes, with estimates on iOS.
-- pause, resume, retry, cancel and remove accept a video ID. Both cancel and remove discard the download. Android retries the original URL. If it expired, remove the failed item and start with a new URL. On iOS pass retry(id, freshOptions) after relaunch or for DRM. Renew with renewLicense(freshOptions) using the same content and a newly authorized token.
-- For DRM use the same drm object as streaming and an offline-enabled license. Android requires Widevine initialization data in the DASH manifest. Android stores the opaque MediaDrm key set ID. iOS stores single-key FairPlay data in the device-only Keychain. Multi-key assets and live streams are outside the tested scope. Do not assume that removing local files releases server-side license quotas.
-- licenseRemaining(id) returns seconds or null when unknown. iOS has no generic lease duration API in this adapter. removeExpired() only removes confirmed expired licenses and must be invoked explicitly.
-- Android uses Media3 with a foreground service. Request notification permission from the host on Android 13+. Wi-Fi-only mode requires Wi-Fi when preparing a stream. Quality is a preferred maximum height. Android supports DASH, HLS and MP4. Verify process restarts and system foreground time limits on physical devices.
-- iOS supports HLS and clear MP4. The Wi-Fi setting disables cellular transfers for the background session. Configure it before starting the queue. It does not restrict separate DRM calls. HLS height is a minimum presentation preference. Forward background session events as shown in the example AppDelegate. The system can defer transfers and user force-quit can interrupt them.
-- The playground uses one clear-stream slot. Load a short file, download it, pause, resume, background the app, reopen and check progress. After completion enable airplane mode, restart, tap Play offline and seek near the end. Remove the file and confirm it disappears. Repeat with provider-issued credentials from a test host for DRM.
+| Method on `VidFlowDownload` | Purpose |
+| --- | --- |
+| `configure({ concurrency, wifiOnly })` | Set 1–6 parallel transfers and network policy |
+| `pause(id)`, `resume(id)` | Control an individual transfer |
+| `retry(id, freshOptions?)` | Android retries the original URL. On iOS pass fresh options after relaunch or for DRM. |
+| `cancel(id)`, `remove(id)` | Discard the download and its local data |
+| `getAll()`, `getStorage()` | Read queue status and storage estimates in bytes |
+| `renewLicense(options)`, `licenseRemaining(id)` | Supply fresh credentials or check the remaining lease in seconds |
+| `removeExpired()` | Explicitly remove confirmed expired items. Unknown expiry is skipped. |
 
-## Migration gates
+**Android** uses a foreground download service. Handle notification permission on Android 13+. Wi-Fi-only preparation needs an active Wi-Fi connection. If a URL expires, remove the failed entry and start again with a fresh URL.
 
-1. Build both example apps and verify seeking, audio interruptions, expiry and DRM playback on actual devices. The iOS implementation needs Xcode verification.
-2. Keep the host’s existing offline reader for legacy IDs. Preserve Android vidflow_downloads preferences, Media3 cache directory and license key associations. Only one SimpleCache owner may open the directory. Preserve iOS asset bookmarks, key files, app identity and background session identifiers. Verify an in-place update without re-downloading or changing keys. A separate playground cannot access the installed app's private files.
-3. Verify license renewal, queue recovery and quality selection. Add captions, PiP, fullscreen, optional controls, watermarks, capture policies and supported casting integrations. Test provider restrictions separately.
-4. Roll out behind a host feature flag with the current player available for rollback. Keep attendance, analytics delivery, enrollment and token issuance in the host.
+**iOS** uses background URL sessions. The Wi-Fi setting disables cellular transfers for those sessions. Separate DRM requests follow their own network policy. Forward background events from your app delegate and preserve any existing handlers for unrelated sessions.
+
+```swift
+import DhruvVidFlow
+
+// Inside AppDelegate
+func application(_ application: UIApplication,
+  handleEventsForBackgroundURLSession identifier: String,
+  completionHandler: @escaping () -> Void) {
+  if !VFOffline.handleSession(identifier, completion: completionHandler) {
+    // Delegate other sessions to your existing handler if you have one.
+    completionHandler()
+  }
+}
+```
+
+Omit `quality` for MP4. Adaptive downloads use a preferred maximum height on Android and a minimum presentation size on iOS. The operating system can defer background work. Test interruption and recovery on a physical device.
+
+## DRM
+
+The experimental adapter supports the DoveRunner `pallycon-customdata-v2` license header. Other license protocols require an adapter. Your backend supplies the authorized stream URL and short-lived license token.
+
+```ts
+import type { Source } from '@dhruv_codess/react-native-vidflow';
+
+export function widevine(uri: string, licenseUrl: string, token: string): Source {
+  return { type: 'dash', uri, drm: { type: 'widevine', licenseUrl, token } };
+}
+
+export function fairplay(
+  uri: string, licenseUrl: string, token: string, certificateUrl: string, contentId: string,
+): Source {
+  return { type: 'hls', uri, drm: { type: 'fairplay', licenseUrl, token, certificateUrl, contentId } };
+}
+```
+
+For protected downloads, pass the same `drm` object to `start()` with an offline entitlement. Android requires Widevine initialization data in the DASH manifest. The iOS implementation targets single-key FairPlay content. A remaining license duration of `null` means unknown, including on iOS.
+
+Keep provider secrets on your backend. Never log the full source or put license credentials in URLs. Native download systems may persist media URLs. Enforce access before offline playback and remove private downloads on logout. Local deletion may leave provider-side license quotas unchanged.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Native component or module missing | Enable the New Architecture, install the peers, reinstall pods on iOS, then rebuild the native app. |
+| No controls | Pass `controls` and give the player a visible width and height or aspect ratio. |
+| Only Auto is available | Check whether the manifest advertises supported video variants. |
+| Fullscreen or PiP button missing | Provide the corresponding callback and host implementation. |
+| Offline playback fails | Verify the ID, completed status, local storage, and license entitlement. |
+
+## Run the example and tests
+
+From a source checkout, install dependencies at the repository root and run the checks.
+
+```sh
+npm install
+npm run typecheck
+npm test
+cd example
+npm install
+npm start
+```
+
+In another terminal, run `npm run android` from `example`. For iOS, run `bundle install` in `example`, install pods in `example/ios`, then run `npm run ios` from `example`. The playground accepts clear HTTPS streams. The example app and tests are excluded from the npm package.
 
 ## License
 
-MIT applies to the library code. Media, DRM credentials and third-party services require separate authorization.
+[MIT](./LICENSE) © Dhruv Verma. Media, DRM services, and third-party dependencies retain their own licensing terms.
+

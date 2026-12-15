@@ -11,6 +11,8 @@
   },
   "dependencies": {
     "react": "19.0.0",
+    "react-native-svg": "^15.11.2",
+    "react-native-safe-area-context": "^5.4.0",
     "react-native": "0.79.0",
     "@dhruv_codess/react-native-vidflow": "file:.."
   },

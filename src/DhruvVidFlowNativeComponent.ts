@@ -4,11 +4,11 @@ import codegenNativeComponent from 'react-native/Libraries/Utilities/codegenNati
 
 interface NativeProps extends ViewProps {
   configuration: string;
+  preferences: string;
   paused: boolean;
   speed: Double;
   controls: boolean;
   seekRequest: string;
-  onPlayback?: DirectEventHandler<Readonly<{state: string; position: Double; duration: Double; error: string}>>;
+  onPlayback?: DirectEventHandler<Readonly<{state: string; position: Double; duration: Double; buffered: Double; tracks: string; error: string}>>;
 }
 export default codegenNativeComponent<NativeProps>('DhruvVidFlow') as HostComponent<NativeProps>;
-

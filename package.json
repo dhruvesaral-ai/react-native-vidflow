@@ -5,7 +5,7 @@
   "author": "Dhruv Verma",
   "license": "MIT",
   "publishConfig": { "access": "public", "tag": "beta" },
-  "files": ["src", "android/src/main", "android/build.gradle", "ios", "DhruvVidFlow.podspec", "LICENSE", "README.md"],
+  "files": ["src", "android/src/main", "android/build.gradle", "ios", "DhruvVidFlow.podspec", "LICENSE", "README.md", "docs/previews/*.webp"],
   "main": "src/index.tsx",
   "types": "src/index.tsx",
   "react-native": "src/index.tsx",
@@ -15,9 +15,13 @@
   },
   "peerDependencies": {
     "react": ">=19",
+    "react-native-svg": "^15.11.2",
+    "react-native-safe-area-context": "^5.4.0",
     "react-native": ">=0.79"
   },
   "devDependencies": {
+    "react-native-svg": "^15.11.2",
+    "react-native-safe-area-context": "^5.4.0",
     "react": "19.0.0",
     "react-native": "0.79.0",
     "@types/react": "^19.0.0",

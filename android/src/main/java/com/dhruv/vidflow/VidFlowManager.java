@@ -17,6 +17,8 @@ public final class VidFlowManager extends SimpleViewManager<VidFlowView>
     public void setPaused(VidFlowView v, boolean paused) { v.paused = paused; v.sync(); }
     @ReactProp(name="speed", defaultDouble=1.0)
     public void setSpeed(VidFlowView v, double speed) { v.player.setPlaybackSpeed(speed > 0 ? (float)speed : 1f); }
+    @ReactProp(name="preferences")
+    public void setPreferences(VidFlowView v,String json) { v.configure(json); }
     @ReactProp(name="controls")
     public void setControls(VidFlowView v, boolean show) { v.setUseController(show); }
     @ReactProp(name="seekRequest")

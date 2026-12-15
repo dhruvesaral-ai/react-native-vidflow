@@ -12,4 +12,7 @@ local.properties
 *.xcframework/
 *.keystore
 !debug.keystore
+/.hallmark/
+/previews/
+/VidFlow-previews.zip
 

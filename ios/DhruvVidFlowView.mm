@@ -87,6 +87,9 @@ using namespace facebook::react;
     id _ended;
     BOOL _paused;
     float _speed;
+    NSDictionary *_prefs;
+    NSString *_trackJSON;
+    BOOL _observing;
 }
 + (ComponentDescriptorProvider)componentDescriptorProvider {
     return concreteComponentDescriptorProvider<DhruvVidFlowComponentDescriptor>();
@@ -126,16 +129,74 @@ using namespace facebook::react;
         [_controller.player pause];
     else [_controller.player playImmediatelyAtRate:_speed > 0 ? _speed : 1];
 }
+- (void)applyPreferences {
+    AVPlayerItem *item = _controller.player.currentItem;
+    _controller.player.volume = _prefs[@"volume"] ? [_prefs[@"volume"] floatValue] : 1;
+    _controller.videoGravity = [_prefs[@"fit"] isEqual:@"fill"] ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
+    if (!item || item.status != AVPlayerItemStatusReadyToPlay) return;
+    CGFloat height = [_prefs[@"quality"] doubleValue];
+    item.preferredMaximumResolution = height > 0 ? CGSizeMake(8192,height) : CGSizeZero;
+    NSMutableDictionary *menu = [NSMutableDictionary new];
+    NSMutableSet *heights = [NSMutableSet new];
+    if ([item.asset isKindOfClass:AVURLAsset.class]) {
+        for (AVAssetVariant *variant in ((AVURLAsset *)item.asset).variants) {
+            CGFloat h = variant.videoAttributes.presentationSize.height;
+            if (h>0) [heights addObject:@(lround(h))];
+        }
+    }
+    menu[@"heights"]=heights.allObjects;
+    for (NSString *name in @[@"audio",@"subtitles"]) {
+        BOOL audio=[name isEqual:@"audio"];
+        AVMediaSelectionGroup *group=[item.asset mediaSelectionGroupForMediaCharacteristic:
+            audio ? AVMediaCharacteristicAudible : AVMediaCharacteristicLegible];
+        NSMutableArray *tracks=[NSMutableArray new];
+        NSString *selection=_prefs[name];
+        for (AVMediaSelectionOption *option in group.options) {
+            NSString *identifier=@(tracks.count).stringValue;
+            [tracks addObject:@{@"id":identifier,@"label":option.displayName}];
+            if ([identifier isEqual:selection]) [item selectMediaOption:option inMediaSelectionGroup:group];
+        }
+        if (group && [selection isEqual:@"auto"]) [item selectMediaOptionAutomaticallyInMediaSelectionGroup:group];
+        if (group && [selection isEqual:@"off"] && group.allowsEmptySelection) [item selectMediaOption:nil inMediaSelectionGroup:group];
+        menu[name]=tracks;
+    }
+    _trackJSON=[[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:menu options:0 error:nil] encoding:NSUTF8StringEncoding];
+}
+static int VFStatus;
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
+    if (context != &VFStatus) {
+        [super observeValueForKeyPath:path ofObject:object change:change context:context];
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (object!=self->_controller.player.currentItem) return;
+        if ([(AVPlayerItem *)object status]==AVPlayerItemStatusReadyToPlay) {
+            [self applyPreferences];
+            [self report:"ready"];
+        } else if ([(AVPlayerItem *)object status]==AVPlayerItemStatusFailed) [self report:"error"];
+    });
+}
 - (void)report:(const char *)state {
     if (!_eventEmitter) return;
     AVPlayer *p = _controller.player;
     double time = CMTimeGetSeconds(p.currentTime);
     double duration = CMTimeGetSeconds(p.currentItem.duration);
+    double buffered=0;
+    for (NSValue *range in p.currentItem.loadedTimeRanges) {
+        if (CMTimeRangeContainsTime(range.CMTimeRangeValue,p.currentTime))
+            buffered=CMTimeGetSeconds(CMTimeRangeGetEnd(range.CMTimeRangeValue));
+    }
+    NSError *error=p.currentItem.error;
+    BOOL network=[error.domain isEqual:NSURLErrorDomain];
     auto emitter = std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter);
     emitter->onPlayback({state, std::isfinite(time) ? time : 0, std::isfinite(duration) ? duration : 0,
-                         p.currentItem.status == AVPlayerItemStatusFailed ? "PLAYBACK_FAILED" : ""});
+                         std::isfinite(buffered)?buffered:0, _trackJSON ? _trackJSON.UTF8String : "",
+                         p.currentItem.status == AVPlayerItemStatusFailed ? (network?"NETWORK":"PLAYBACK_FAILED") : ""});
 }
 - (void)resetPlayer {
+    if (_observing) [_controller.player.currentItem removeObserver:self forKeyPath:@"status" context:&VFStatus];
+    _observing=NO;
+    _trackJSON=nil;
     if (_tick) [_controller.player removeTimeObserver:_tick];
     if (_ended) [[NSNotificationCenter defaultCenter] removeObserver:_ended];
     _tick = nil;
@@ -159,7 +220,7 @@ using namespace facebook::react;
         BOOL offline = [config[@"type"] isEqual:@"offline"];
         if (offline) url = [VFOffline localURL:config[@"videoId"]];
         if (!url && offline && _eventEmitter) {
-            std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter)->onPlayback({"error",0,0,"OFFLINE_UNAVAILABLE"});
+            std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter)->onPlayback({"error",0,0,0,"","OFFLINE_UNAVAILABLE"});
         }
         if (url) {
             AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
@@ -170,6 +231,8 @@ using namespace facebook::react;
             }
             AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:asset];
             [player replaceCurrentItemWithPlayerItem:item];
+            _observing=YES;
+            [item addObserver:self forKeyPath:@"status" options:NSKeyValueObservingOptionInitial context:&VFStatus];
             __weak DhruvVidFlowView *weakView = self;
             _tick = [player addPeriodicTimeObserverForInterval:CMTimeMake(1,1)
                 queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
@@ -179,6 +242,18 @@ using namespace facebook::react;
                 }];
             _ended = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
                 object:item queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){ [weakView report:"ended"]; }];
+        }
+    }
+    if (next.preferences != prev.preferences || next.configuration != prev.configuration) {
+        NSData *data=[NSData dataWithBytes:next.preferences.data() length:next.preferences.size()];
+        NSDictionary *old=_prefs;
+        _prefs=[NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (next.configuration!=prev.configuration || ![old[@"quality"] isEqual:_prefs[@"quality"]] ||
+            ![old[@"audio"] isEqual:_prefs[@"audio"]] || ![old[@"subtitles"] isEqual:_prefs[@"subtitles"]]) {
+            [self applyPreferences];
+        } else {
+            player.volume=[_prefs[@"volume"] floatValue];
+            _controller.videoGravity=[_prefs[@"fit"] isEqual:@"fill"] ? AVLayerVideoGravityResizeAspectFill : AVLayerVideoGravityResizeAspect;
         }
     }
     if (next.seekRequest != prev.seekRequest && !next.seekRequest.empty()) {
@@ -191,4 +266,3 @@ using namespace facebook::react;
 - (void)prepareForRecycle { [self resetPlayer]; [super prepareForRecycle]; }
 - (void)dealloc { [self resetPlayer]; [[NSNotificationCenter defaultCenter] removeObserver:self]; }
 @end
-
