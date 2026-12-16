@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Animated, Easing, Text } from 'react-native';
 import { motionNow, timelineMotion } from '../motion';
 import { clock } from '../playback';
@@ -37,7 +37,7 @@ export function useTimeline(position: number, duration: number, speed: number,
   }, [played, position, duration, speed, interval, dragging]);
   useLayoutEffect(() => {
     const fraction = duration > 0 ? Math.min(1, Math.max(0, buffered / duration)) : 0;
-    if (!fraction || dragging) {
+    if (!fraction) {
       loaded.setValue(fraction);
       return;
     }
@@ -47,7 +47,7 @@ export function useTimeline(position: number, duration: number, speed: number,
     });
     animation.start();
     return () => animation.stop();
-  }, [buffered, duration, dragging, loaded]);
+  }, [buffered, duration, loaded]);
   return {played, loaded};
 }
 
@@ -56,7 +56,7 @@ export function PlaybackClock({position, speed, duration, interval}: {
   position: number; speed: number; duration: number; interval: number;
 }) {
   const [seconds, setSeconds] = useState(position);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!speed || !duration) return;
     const start = motionNow();
     const limit = timelineMotion(position, duration, speed, interval).ms;

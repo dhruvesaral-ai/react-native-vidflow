@@ -1,3 +1,4 @@
+import { seekBounds } from '../playback/SeekSession';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { Playback, Track } from '../playback';
 import type {
@@ -111,8 +112,9 @@ export function useVidFlowPlayer() {
       if (releasedRef.current || !Number.isFinite(deltaSeconds)) return;
       const pb = bridgeRef.current?.getPlayback();
       const current = pb?.position ?? 0;
-      const duration = pb?.duration ?? 0;
-      const target = Math.max(0, duration > 0 ? Math.min(duration, current + deltaSeconds) : current + deltaSeconds);
+      const {start, end} = pb ? seekBounds(pb) : {start: 0, end: 0};
+      if (pb?.live?.isLive && end <= start) return;
+      const target = Math.max(start, end > start ? Math.min(end, current + deltaSeconds) : current + deltaSeconds);
       seekTo(target);
     },
     [seekTo]
@@ -121,10 +123,12 @@ export function useVidFlowPlayer() {
   const seekToPercentage = useCallback(
     (fraction: number) => {
       if (releasedRef.current || !Number.isFinite(fraction)) return;
-      const duration = bridgeRef.current?.getPlayback().duration ?? 0;
-      if (duration <= 0) return;
+      const pb = bridgeRef.current?.getPlayback();
+      if (!pb) return;
+      const {start, end} = seekBounds(pb);
+      if (end <= start) return;
       const clamped = Math.max(0, Math.min(1, fraction));
-      seekTo(clamped * duration);
+      seekTo(start + clamped * (end - start));
     },
     [seekTo]
   );

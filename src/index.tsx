@@ -20,6 +20,7 @@ import { SecurityFallback } from './SecurityFallback';
 import { WatermarkLayer } from './WatermarkLayer';
 import type { WatermarkConfig } from './watermark';
 import { VidFlowDownload } from './downloads';
+import { useSeekSession } from './hooks/useSeekSession';
 import { useVidFlowPlayer, type PlayerBridge, type VidFlowPlayerController } from './hooks/useVidFlowPlayer';
 import { useVidFlowPlaylist, type VidFlowPlaylistController } from './hooks/useVidFlowPlaylist';
 import { useVidFlowProgress } from './hooks/useVidFlowProgress';
@@ -404,6 +405,7 @@ function Session({
   const [muted, setMuted] = useState(!!audio?.muted);
   const [preferredAudioLang, setPreferredAudioLang] = useState(audio?.preferredLanguage ?? '');
   const [revision, bump] = useState(0);
+  const seekSync = useSeekSession(config, revision, player.seekRequest, player.seekTo);
   const [size, resize] = useState({ width: 0, height: 0 });
   const [controlsVisible, setControlsVisible] = useState(false);
   const [playlistOpen, setPlaylistOpen] = useState(false);
@@ -441,8 +443,8 @@ function Session({
     metered: false,
   });
   const [resumePrompt, setResumePrompt] = useState<WatchProgress | null>(null);
-  const pendingRestorePosition = useRef<number | null>(null);
-  const restoredForSource = useRef(false);
+  const latestRequest = useRef(player.seekRequest);
+  useLayoutEffect(() => { latestRequest.current = player.seekRequest; }, [player.seekRequest]);
   const attemptedAuthRefresh = useRef(false);
   const pendingRecoverySeek = useRef<number | null>(null);
   const lastPlaybackRef = useRef<Playback>(idle);
@@ -574,8 +576,7 @@ function Session({
     renewalGuard.reset();
     retryCoordinator.reset();
     tokenManager.onSourceChanged();
-    restoredForSource.current = false;
-    pendingRestorePosition.current = null;
+    const initialRequest = player.seekRequest;
     setResumePrompt(null);
 
     analyticsEngine.startSession(mediaId, effectiveSource.type);
@@ -588,6 +589,7 @@ function Session({
           if (saved.watchedRanges?.length) {
             analyticsEngine.restoreWatchedRanges(saved.watchedRanges);
           }
+          if (latestRequest.current !== initialRequest) return;
           if (
             isResumableProgress(
               saved,
@@ -599,7 +601,6 @@ function Session({
             if (resumePlayback.showPrompt) {
               setResumePrompt(saved);
             } else if (resumePlayback.autoResume !== false) {
-              pendingRestorePosition.current = saved.position;
               player.seekTo(saved.position);
               ui.onProgressRestored?.(saved);
             }
@@ -1268,7 +1269,7 @@ function Session({
       <NativePlayer
         key={revision}
         style={StyleSheet.absoluteFill}
-        configuration={config}
+        configuration={seekSync.source.configuration}
         preferences={prefs}
         lifecycle={JSON.stringify({ ...lifecycle, title: effectiveTitle ?? '' })}
         security={securityJson}
@@ -1309,8 +1310,9 @@ function Session({
         paused={player.paused}
         speed={player.speed}
         controls={controls === 'native' && !securityBlock.shouldObscure}
-        seekRequest={player.seekRequest}
+        seekRequest={seekSync.session.request}
         onPlayback={({ nativeEvent: n }) => {
+          if (!seekSync.accept(n)) return;
           const prev = lastPlaybackRef.current;
           const isLive = !!n.isLive;
           const toleranceSec = (liveConfig?.liveEdgeToleranceMs ?? 5000) / 1000;
@@ -1357,6 +1359,7 @@ function Session({
             attemptedAuthRefresh.current = false;
             if (prev.state !== 'playing') {
               analyticsEngine.onReadyOrPlaying(true, n.position, n.duration, isLive);
+              if (seekSync.session.request) pendingRecoverySeek.current = null;
               if (pendingRecoverySeek.current !== null) {
                 const target = pendingRecoverySeek.current;
                 pendingRecoverySeek.current = null;
@@ -1401,12 +1404,6 @@ function Session({
             analyticsEngine.onBufferingStart(n.position);
           } else if (n.state === 'ready' && prev.state !== 'ready') {
             analyticsEngine.onReadyOrPlaying(!player.paused, n.position, n.duration, isLive);
-            if (pendingRestorePosition.current !== null && !restoredForSource.current) {
-              restoredForSource.current = true;
-              const target = pendingRestorePosition.current;
-              pendingRestorePosition.current = null;
-              player.seekTo(target);
-            }
           } else if (n.state === 'ended' && prev.state !== 'ended') {
             analyticsEngine.onEnded(n.position, n.duration);
             if (resumePlayback?.enabled) {
@@ -1557,6 +1554,8 @@ function Session({
           insets={activeInsets}
           player={player}
           event={event}
+          seekSource={seekSync.source.id}
+          pendingSeek={seekSync.session.pending}
           brightnessLevel={brightnessLevel}
           progressIntervalMs={progressIntervalMs}
           options={options}

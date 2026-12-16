@@ -39,8 +39,12 @@ public final class VidFlowManager extends SimpleViewManager<VidFlowView>
     public void setControls(VidFlowView v, boolean show) { v.setUseController(show); }
     @ReactProp(name="seekRequest")
     public void setSeekRequest(VidFlowView v, String request) {
-        if (request != null && request.contains(":"))
-            v.seekSeconds(Double.parseDouble(request.split(":")[1]));
+        v.stageSeek(request);
+    }
+    @Override protected void onAfterUpdateTransaction(VidFlowView v) {
+        super.onAfterUpdateTransaction(v);
+        // Fabric may deliver configuration and seek props in either order.
+        v.commitSeek();
     }
     public Map<String,Object> getExportedCustomDirectEventTypeConstants() {
         Map<String,Object> events=new HashMap<>();

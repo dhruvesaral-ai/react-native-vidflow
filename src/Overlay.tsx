@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { Icon, IconName, IconRenderer, palette, PlayerTheme, Shade } from './appearance';
 import { motionNow, verticalLevel } from './motion';
+import { displayPosition, seekBounds, seekPosition } from './playback/SeekSession';
 import { PlaybackClock, useTimeline } from './components/TimelineMotion';
 import { LiveIndicator } from './components/LiveIndicator';
 import { ThumbnailPreview } from './components/ThumbnailPreview';
@@ -71,6 +72,8 @@ type Props = ControlConfig & {
   width: number;
   height: number;
   options: Options;
+  seekSource?: string;
+  pendingSeek?: number;
   brightnessLevel?: Animated.Value;
   progressIntervalMs?: number;
   update: (patch: Partial<Options>) => void;
@@ -191,7 +194,8 @@ export function Overlay(p: Props) {
   const [panel, open] = useState<Panel | undefined>(preview?.panel);
   const [feedback, setFeedback] = useState<Feedback | undefined>(preview?.feedback);
   const [seek, setSeek] = useState<number | undefined>(preview?.seek);
-  const [pending, setPending] = useState<number | undefined>();
+  const pending = p.pendingSeek;
+  const drag = useRef<{start: number; end: number; width: number; origin: number} | null>(null);
   const [level] = useState(() => new Animated.Value(preview?.feedback?.value ?? 0));
   const [seekX, setSeekX] = useState<number>(0);
   const [gestures, enable] = useState(true);
@@ -204,7 +208,6 @@ export function Overlay(p: Props) {
   const timers = useRef<{
     tap?: ReturnType<typeof setTimeout>;
     hud?: ReturnType<typeof setTimeout>;
-    seek?: ReturnType<typeof setTimeout>;
   }>({}).current;
   const touch = useRef({
     x: 0,
@@ -219,14 +222,16 @@ export function Overlay(p: Props) {
     last: 0,
     left: false,
   }).current;
-  const duration = e.duration || 0,
-    position = seek ?? pending ?? e.position;
+  const bounds = seekBounds(e);
+  const {start, end: duration} = drag.current ?? bounds;
+  const span = duration - start;
+  const position = displayPosition(e.position, seek, pending);
   const interval = p.progressIntervalMs ?? 1000;
   const running = visible && !panel && !locked && !feedback && !preview &&
     !player.paused && e.state === 'playing' && seek === undefined && pending === undefined;
   const rate = running ? player.speed : 0;
-  const {played, loaded} = useTimeline(position, duration, rate, interval,
-    seek !== undefined && !preview, e.buffered || 0);
+  const {played, loaded} = useTimeline(clamp(position - start, span), span, rate, interval,
+    seek !== undefined && !preview, Math.max(0, (e.buffered || 0) - start));
   const shifts = React.useMemo(() => {
     const pixels = (v: Animated.Value, start: number, end: number) =>
       v.interpolate({inputRange: [0, 1], outputRange: [start, end], extrapolate: 'clamp'});
@@ -237,13 +242,15 @@ export function Overlay(p: Props) {
       loaded: pixels(loaded, -rail, 0),
     };
   }, [level, loaded, played, rail, small]);
-  useEffect(() => {
-    if (pending !== undefined && (Math.abs(e.position - pending) < Math.max(1, player.speed * interval / 1000) ||
-        e.state === 'error' || e.state === 'ended')) setPending(undefined);
-  }, [e.position, e.state, pending, interval, player.speed]);
-  useEffect(() => {
-    if (!duration) { setPending(undefined); setSeek(undefined); }
-  }, [duration]);
+  function cancelDrag() {
+    if (!drag.current) return;
+    drag.current = null;
+    setSeek(undefined);
+  }
+  React.useLayoutEffect(cancelDrag, [p.seekSource, full, w, h]);
+  React.useLayoutEffect(() => {
+    if (e.state === 'error') cancelDrag();
+  }, [e.state]);
   const finished = e.state === 'ended',
     error = e.state === 'error',
     busy = e.state === 'buffering' || e.state === 'loading';
@@ -255,11 +262,8 @@ export function Overlay(p: Props) {
   const ready = visible && !locked && !panel && !feedback;
   const reset = () => wake((v) => v + 1);
   const go = (at: number) => {
-    const target = clamp(at, duration);
-    // Hold the released thumb until the native seek reaches its destination.
-    setPending(target);
-    if (timers.seek) clearTimeout(timers.seek);
-    timers.seek = setTimeout(() => setPending(undefined), Math.max(1500, interval + 500));
+    if (bounds.end <= bounds.start) return;
+    const target = Math.max(bounds.start, clamp(at, bounds.end));
     p.onSeek?.(e.position, target);
     player.seekTo(target);
     reset();
@@ -288,7 +292,6 @@ export function Overlay(p: Props) {
       sub.remove();
       if (timers.tap) clearTimeout(timers.tap);
       if (timers.hud) clearTimeout(timers.hud);
-      if (timers.seek) clearTimeout(timers.seek);
       flash.stopAnimation();
       opacity.stopAnimation();
     };
@@ -299,7 +302,7 @@ export function Overlay(p: Props) {
       preview ||
       panel ||
       !visible ||
-      seek !== undefined ||
+      seek !== undefined || pending !== undefined ||
       (!locked && (player.paused || busy || error || finished))
     )
       return;
@@ -315,6 +318,7 @@ export function Overlay(p: Props) {
     locked,
     panel,
     seek,
+    pending,
     p.autoHideMs,
     preview,
     reading,
@@ -417,10 +421,10 @@ export function Overlay(p: Props) {
     if (touch.moved) return;
     const now = Date.now(),
       left = touch.x < w / 2;
-    if (gestures && duration > 0 && now - touch.last < 300 && touch.left === left) {
+    if (gestures && span > 0 && now - touch.last < 300 && touch.left === left) {
       if (timers.tap) clearTimeout(timers.tap);
       touch.last = 0;
-      go(e.position + (left ? -10 : 10));
+      go(position + (left ? -10 : 10));
       hint({ kind: left ? 'rewind' : 'forward', label: '10 s' });
     } else {
       touch.last = now;
@@ -674,8 +678,10 @@ export function Overlay(p: Props) {
     </View>
   ) : null;
   const pad = wide ? 24 : 10;
-  const seekAt = (ev: GestureResponderEvent) =>
-    clamp(ev.nativeEvent.locationX / Math.max(rail, 1)) * duration;
+  function dragTime(ev: GestureResponderEvent) {
+    const active = drag.current!;
+    return seekPosition(ev.nativeEvent.pageX - active.origin, active.width, active);
+  }
   const timeStyle = {
     ...font,
     fontSize: small ? 12 : 14,
@@ -683,16 +689,27 @@ export function Overlay(p: Props) {
   };
   const lastPreview = useRef(-Infinity);
   const lastLabel = useRef(-Infinity);
+  const lastSecond = useRef(-1);
   function scrub(ev: GestureResponderEvent, initial = false) {
-    const time = seekAt(ev);
-    played.setValue(duration > 0 ? time / duration : 0);
+    if (initial) {
+      drag.current = {...bounds, width: rail, origin: ev.nativeEvent.pageX - ev.nativeEvent.locationX};
+      played.stopAnimation();
+    }
+    const active = drag.current;
+    if (!active) return;
+    const time = dragTime(ev);
+    const x = clamp(ev.nativeEvent.pageX - active.origin, active.width);
+    played.setValue(x / Math.max(1, active.width));
     const now = motionNow();
-    if (initial || now - lastLabel.current >= 32) {
+    // The thumb receives every sample. A plain label only needs new seconds.
+    const second = Math.floor(time);
+    if (initial || (p.thumbnails?.enabled ? now - lastLabel.current >= 16 : second !== lastSecond.current)) {
+      lastSecond.current = second;
       lastLabel.current = now;
       setSeek(time);
-      setSeekX(pad + (inset?.left || 0) + 8 + clamp(ev.nativeEvent.locationX, rail));
+      if (p.thumbnails?.enabled) setSeekX(pad + (inset?.left || 0) + 8 + x);
     }
-    if (initial || now - lastPreview.current >= 80) {
+    if (p.thumbnails?.enabled && (initial || now - lastPreview.current >= 80)) {
       lastPreview.current = now;
       p.onScrubThumbnail?.(time);
     }
@@ -700,7 +717,7 @@ export function Overlay(p: Props) {
   const centerSize = small ? 52 : 72;
   function skip(left: boolean) {
     const name = left ? 'rewind' : 'forward';
-    return !p.hiddenControls?.includes(name) && duration > 0 ? (
+    return !p.hiddenControls?.includes(name) && span > 0 ? (
       <Tap
         label={left ? 'Rewind 10 seconds' : 'Forward 10 seconds'}
         onPress={() => go(position + (left ? -10 : 10))}
@@ -860,24 +877,26 @@ export function Overlay(p: Props) {
                   accessibilityRole="adjustable"
                   accessibilityLabel="Seek"
                   accessibilityValue={{
-                    min: 0,
+                    min: start,
                     max: duration,
-                    now: clamp(position, duration),
+                    now: Math.max(start, clamp(position, duration)),
                     text: clock(position),
                   }}
                   accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
                   onAccessibilityAction={(a) =>
                     go(position + (a.nativeEvent.actionName === 'increment' ? 10 : -10))
                   }
-                  onStartShouldSetResponder={() => duration > 0}
+                  onStartShouldSetResponder={() => span > 0 && rail > 0}
                   onResponderGrant={(ev) => scrub(ev, true)}
                   onResponderMove={(ev) => scrub(ev)}
                   onResponderTerminationRequest={() => false}
                   onResponderRelease={(ev) => {
-                    go(seekAt(ev));
-                    setSeek(undefined);
+                    if (!drag.current) return;
+                    const target = dragTime(ev);
+                    cancelDrag();
+                    go(target);
                   }}
-                  onResponderTerminate={() => setSeek(undefined)}
+                  onResponderTerminate={cancelDrag}
                 >
                   <View
                     style={{ height: 4, borderRadius: 3, backgroundColor: t.track }}

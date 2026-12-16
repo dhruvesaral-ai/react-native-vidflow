@@ -108,6 +108,11 @@ static NSInteger VFHTTPStatus(NSURLResponse *response) {
 @implementation DhruvVidFlowView {
     AVPlayerViewController *_controller;
     AVPlayer *_player;
+    NSString *_sourceId, *_pendingSeekId, *_settledSeekId;
+    NSUInteger _seekGeneration;
+    double _seekTarget;
+    BOOL _seekIssued;
+    NSTimer *_seekTimeout;
     VFPlayback *_lifecycle;
     VFSecurity *_security;
     VFBuffer *_buffer;
@@ -254,13 +259,93 @@ static int VFStatus;
             [self->_buffer applyToPlayer:self->_player item:item];
             [self applyPreferences];
             [self report:"ready"];
+            [self issuePendingSeek];
         } else if (item.status == AVPlayerItemStatusFailed) {
             [self->_security handlePlaybackError:item.error drmConfigured:self->_drmConfigured];
             [self report:"error"];
         }
     });
 }
+- (void)cancelSeek {
+    ++_seekGeneration;
+    [_seekTimeout invalidate];
+    _seekTimeout = nil;
+    _pendingSeekId = nil;
+    if (_seekIssued) [_player.currentItem cancelPendingSeeks];
+    _seekIssued = NO;
+}
+
+- (void)settleSeek:(NSUInteger)generation {
+    if (generation != _seekGeneration || !_pendingSeekId) return;
+    _settledSeekId = _pendingSeekId;
+    [self cancelSeek];
+    // Both a completion and a cancellation reconcile to AVPlayer's actual time.
+    [self report:_player.currentItem.status == AVPlayerItemStatusFailed ? "error" :
+        _player.timeControlStatus == AVPlayerTimeControlStatusPlaying ? "playing" :
+        _player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate ? "buffering" : "paused"];
+}
+
+- (void)issuePendingSeek {
+    AVPlayerItem *item = _player.currentItem;
+    if (!_pendingSeekId || _seekIssued || item.status != AVPlayerItemStatusReadyToPlay) return;
+    NSUInteger generation = _seekGeneration;
+    double target = _seekTarget;
+    double duration = CMTimeGetSeconds(item.duration);
+    BOOL live = !std::isfinite(duration);
+    if (!live) target = MIN(duration, target);
+    if (live) {
+        NSValue *window = item.seekableTimeRanges.lastObject;
+        if (!window) { [self settleSeek:generation]; return; }
+        CMTimeRange range = window.CMTimeRangeValue;
+        double start = CMTimeGetSeconds(range.start);
+        double end = CMTimeGetSeconds(CMTimeRangeGetEnd(range));
+        if (!std::isfinite(start) || !std::isfinite(end) || end <= start) {
+            [self settleSeek:generation];
+            return;
+        }
+        target = MAX(start, MIN(target, end));
+    }
+    _seekIssued = YES;
+    CMTime tolerance = live ? CMTimeMake(1, 10) : kCMTimeZero;
+    __weak DhruvVidFlowView *weakView = self;
+    __weak AVPlayerItem *weakItem = item;
+    [_player seekToTime:CMTimeMakeWithSeconds(MAX(0., target), 600)
+        toleranceBefore:tolerance toleranceAfter:tolerance completionHandler:^(BOOL finished) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            DhruvVidFlowView *v = weakView;
+            if (!v || generation != v->_seekGeneration || !weakItem || weakItem != v->_player.currentItem) return;
+            // finished == NO also releases the UI at the actual position.
+            // A cancelled seek must not cancel a new AVPlayer operation.
+            v->_seekIssued = NO;
+            [v settleSeek:generation];
+        });
+    }];
+}
+
+- (void)requestSeek:(NSString *)request {
+    NSArray<NSString *> *parts = [request componentsSeparatedByString:@":"];
+    if (parts.count != 3 || ![parts[0] isEqual:_sourceId]) return;
+    [self cancelSeek];
+    _pendingSeekId = parts[1];
+    _seekTarget = parts[2].doubleValue;
+    NSUInteger generation = _seekGeneration;
+    if (!std::isfinite(_seekTarget) || !_player.currentItem ||
+        _player.currentItem.status == AVPlayerItemStatusFailed) {
+        [self settleSeek:generation];
+        return;
+    }
+    __weak DhruvVidFlowView *weakView = self;
+    _seekTimeout = [NSTimer scheduledTimerWithTimeInterval:12 repeats:NO block:^(NSTimer *timer) {
+        [weakView settleSeek:generation];
+    }];
+    [self issuePendingSeek];
+}
+
 - (void)report:(const char *)state {
+    if (_pendingSeekId && _player.currentItem.status == AVPlayerItemStatusFailed) {
+        _settledSeekId = _pendingSeekId;
+        [self cancelSeek];
+    }
     [_lifecycle updateNowPlaying];
     if (!_eventEmitter) return;
     AVPlayer *p = _player;
@@ -310,17 +395,20 @@ static int VFStatus;
         _analytics.videoWidth,
         _analytics.videoHeight,
         _analytics.startupLatencyMs,
-        static_cast<double>(status)
+        static_cast<double>(status),
+        std::string(_sourceId.UTF8String ?: ""),
+        std::string(_settledSeekId.UTF8String ?: "")
     });
 }
 - (void)installTimeObserver {
     if (_tick) { [_player removeTimeObserver:_tick]; _tick = nil; }
     __weak DhruvVidFlowView *weakView = self;
+    __weak AVPlayerItem *observedItem = _player.currentItem;
     CMTime interval = CMTimeMakeWithSeconds(_progressIntervalSec, 600);
     _tick = [_player addPeriodicTimeObserverForInterval:interval
         queue:dispatch_get_main_queue() usingBlock:^(CMTime time) {
             DhruvVidFlowView *v = weakView;
-            if (!v || !v->_player.currentItem) return;
+            if (!v || !observedItem || observedItem != v->_player.currentItem || v->_pendingSeekId) return;
             AVPlayerItem *item = v->_player.currentItem;
             [v report:item.status == AVPlayerItemStatusFailed ? "error" :
                 v->_player.timeControlStatus == AVPlayerTimeControlStatusPlaying ? "playing" :
@@ -328,6 +416,8 @@ static int VFStatus;
         }];
 }
 - (void)resetPlayer {
+    [self cancelSeek];
+    _sourceId = _settledSeekId = nil;
     [_frames cancel];
     [_loop clearObserver];
     if (_observing) [_player.currentItem removeObserver:self forKeyPath:@"status" context:&VFStatus];
@@ -349,6 +439,9 @@ static int VFStatus;
     if (parts.count < 2) return;
     NSString *cmd = parts[1];
     NSString *arg = parts.count >= 3 ? parts[2] : @"";
+    if (_pendingSeekId && ([cmd isEqual:@"seekToLiveEdge"] || [cmd isEqual:@"stop"])) {
+        [self settleSeek:_seekGeneration];
+    }
     if ([cmd isEqual:@"seekToLiveEdge"]) {
         NSArray<NSValue *> *ranges = _player.currentItem.seekableTimeRanges;
         if (ranges.count) {
@@ -449,12 +542,13 @@ static int VFStatus;
         [_analytics markLoadStart];
         NSData *json = [NSData dataWithBytes:next.configuration.data() length:next.configuration.size()];
         NSDictionary *config = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+        _sourceId = config[@"sourceId"];
         NSURL *url = config[@"uri"] ? [NSURL URLWithString:config[@"uri"]] : nil;
         BOOL offline = [config[@"type"] isEqual:@"offline"];
         if (offline) url = [VFOffline localURL:config[@"videoId"]];
         if (!url && offline && _eventEmitter) {
             std::static_pointer_cast<const DhruvVidFlowEventEmitter>(_eventEmitter)->onPlayback(
-                {"error", 0, 0, 0, "", "OFFLINE_UNAVAILABLE", false, 0, 0, -1, -1, 0, 0, 0, -1, 0});
+                {"error", 0, 0, 0, "", "OFFLINE_UNAVAILABLE", false, 0, 0, -1, -1, 0, 0, 0, -1, 0, std::string(_sourceId.UTF8String ?: ""), ""});
         }
         if (url) {
             AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
@@ -474,7 +568,7 @@ static int VFStatus;
             _ended = [[NSNotificationCenter defaultCenter] addObserverForName:AVPlayerItemDidPlayToEndTimeNotification
                 object:item queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
                     DhruvVidFlowView *v = weakView;
-                    if (!v) return;
+                    if (!v || note.object != v->_player.currentItem || v->_pendingSeekId) return;
                     if (![v->_loop handleDidPlayToEnd]) {
                         [v report:"ended"];
                     }
@@ -511,7 +605,7 @@ static int VFStatus;
     }
     if (next.seekRequest != prev.seekRequest && !next.seekRequest.empty()) {
         NSString *seek = [NSString stringWithUTF8String:next.seekRequest.c_str()];
-        [player seekToTime:CMTimeMakeWithSeconds([seek componentsSeparatedByString:@":"].lastObject.doubleValue, 600)];
+        [self requestSeek:seek];
     }
     _surface.videoLayer.videoGravity = _controller.videoGravity;
     if (lifecycleChanged || next.security != prev.security || next.configuration != prev.configuration || prev.paused != next.paused || prev.speed != next.speed) [self sync];

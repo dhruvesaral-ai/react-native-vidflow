@@ -84,6 +84,7 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         if (disposed) return;
         if (!buffer.configure(raw)) return;
         long restorePos = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
+        if (pendingSeekId != null) seekIssued = discontinuity = false;
         buildPlayer(restorePos);
         if (!lastConfigRaw.isEmpty()) {
             loadInternal(lastConfigRaw, restorePos);
@@ -126,11 +127,74 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         if (player != null) player.setPlaybackSpeed(currentSpeed);
     }
 
-    void seekSeconds(double seconds) {
-        if (player != null && seconds >= 0) {
-            player.seekTo((long) (seconds * 1000));
-            loop.scheduleBoundary(player);
+    private String sourceId = "", settledSeekId = "", stagedSeek, pendingSeekId;
+    private long targetMs;
+    private boolean seekIssued, discontinuity;
+    private final Runnable seekTimeout = () -> {
+        if (pendingSeekId != null && !disposed) finishSeek();
+    };
+
+    void stageSeek(String request) { stagedSeek = request; }
+
+    void commitSeek() {
+        String raw = stagedSeek;
+        stagedSeek = null;
+        if (disposed || raw == null || raw.isEmpty()) return;
+        String[] parts = raw.split(":", 3);
+        if (parts.length != 3 || !sourceId.equals(parts[0])) return;
+        if (parts[1].equals(pendingSeekId) || parts[1].equals(settledSeekId)) return;
+        clearSeek();
+        pendingSeekId = parts[1];
+        try {
+            double seconds = Double.parseDouble(parts[2]);
+            if (!Double.isFinite(seconds) || seconds < 0) { finishSeek(); return; }
+            targetMs = Math.round(seconds * 1000);
+            postDelayed(seekTimeout, 12000);
+            issueSeek();
+        } catch (NumberFormatException invalid) { finishSeek(); }
+    }
+
+    private void issueSeek() {
+        if (pendingSeekId == null || seekIssued || player == null ||
+            player.getCurrentTimeline().isEmpty() || player.getPlaybackState() == Player.STATE_IDLE) return;
+        // A placeholder timeline during preparation may not yet be seekable.
+        if (!player.isCurrentMediaItemSeekable()) {
+            if (player.getPlaybackState() == Player.STATE_READY) finishSeek();
+            return;
         }
+        long duration = player.getDuration();
+        if (duration != C.TIME_UNSET && duration >= 0) targetMs = Math.min(targetMs, duration);
+        seekIssued = true;
+        try {
+            player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.EXACT);
+            player.seekTo(targetMs);
+            loop.scheduleBoundary(player);
+            // Same-position seeks may not produce a discontinuity.
+            reconcileSeek();
+        } catch (RuntimeException ex) { finishSeek(); }
+    }
+
+    private void reconcileSeek() {
+        if (!seekIssued || player == null) return;
+        int state = player.getPlaybackState();
+        if (state != Player.STATE_READY && state != Player.STATE_ENDED) return;
+        if (discontinuity || Math.abs(player.getCurrentPosition() - targetMs) <= 100) finishSeek();
+    }
+
+    private void clearSeek() {
+        removeCallbacks(seekTimeout);
+        pendingSeekId = null;
+        seekIssued = discontinuity = false;
+    }
+
+    private void finishSeek() {
+        if (pendingSeekId == null) return;
+        settledSeekId = pendingSeekId;
+        clearSeek();
+        if (player == null || disposed) return;
+        int state = player.getPlaybackState();
+        emit(state == Player.STATE_BUFFERING ? "buffering" :
+            state == Player.STATE_ENDED ? "ended" : player.isPlaying() ? "playing" : "paused", "");
     }
 
     void runCommand(String raw) {
@@ -140,6 +204,7 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         if (parts.length < 2) return;
         String cmd = parts[1];
         String arg = parts.length >= 3 ? parts[2] : "";
+        if (pendingSeekId != null && ("seekToLiveEdge".equals(cmd) || "stop".equals(cmd))) finishSeek();
         if ("seekToLiveEdge".equals(cmd)) {
             VidFlowLive.seekToLiveEdge(player);
         } else if ("stop".equals(cmd)) {
@@ -192,8 +257,15 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
     }
 
     @Override public void onPositionDiscontinuity(Player.PositionInfo before, Player.PositionInfo after, int reason) {
-        if (reason == Player.DISCONTINUITY_REASON_SEEK) {
-            emit(player.isPlaying() ? "playing" : "paused", "");
+        if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+            if (seekIssued) {
+                // A later request may already own the player when this callback arrives.
+                if (Math.abs(after.positionMs - targetMs) <= 100) discontinuity = true;
+                reconcileSeek();
+            } else if (pendingSeekId == null) {
+                emit(player.getPlaybackState() == Player.STATE_BUFFERING ? "buffering" :
+                    player.isPlaying() ? "playing" : "paused", "");
+            }
         }
         if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) {
             loop.onVideoEndRepeat(player);
@@ -201,6 +273,9 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
     }
 
     void load(String raw) {
+        clearSeek();
+        settledSeekId = "";
+        sourceId = "";
         lastConfigRaw = raw == null ? "" : raw;
         loadInternal(lastConfigRaw, 0);
     }
@@ -219,6 +294,7 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         if (raw == null || raw.isEmpty()) return;
         try {
             JSONObject config = new JSONObject(raw);
+            sourceId = config.optString("sourceId", "");
             String type = config.getString("type");
             if ("offline".equals(type)) {
                 VidFlowService.instance(context);
@@ -320,6 +396,7 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
     void dispose() {
         if (disposed) return;
         disposed = true;
+        clearSeek();
         frames.cancel();
         loop.cancelMessage();
         network.stop();
@@ -349,6 +426,13 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
     }
 
     public void onPlaybackStateChanged(int state) {
+        if (disposed || player == null) return;
+        if (state == Player.STATE_READY && pendingSeekId != null) {
+            issueSeek();
+            reconcileSeek();
+            return;
+        }
+        if (state == Player.STATE_ENDED && seekIssued) { reconcileSeek(); return; }
         if (state == Player.STATE_ENDED) emit("ended", "");
         if (state == Player.STATE_BUFFERING) emit("buffering", "");
         if (state == Player.STATE_READY) emit("ready", "");
@@ -403,6 +487,12 @@ final class VidFlowView extends PlayerView implements LifecycleEventListener, Pl
         if (disposed || player == null) return;
         VidFlowLive.Snapshot live = VidFlowLive.read(player);
         WritableMap data = Arguments.createMap();
+        if ("error".equals(state) && pendingSeekId != null) {
+            settledSeekId = pendingSeekId;
+            clearSeek();
+        }
+        data.putString("sourceId", sourceId);
+        data.putString("settledSeekId", settledSeekId);
         data.putString("state", state);
         data.putDouble("buffered", Math.max(0, player.getBufferedPosition()) / 1000d);
         data.putString("tracks", "");

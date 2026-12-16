@@ -24,7 +24,7 @@ final class VidFlowLive {
             Timeline.Window window = new Timeline.Window();
             timeline.getWindow(player.getCurrentMediaItemIndex(), window);
             long durMs = window.getDurationMs();
-            if (durMs != C.TIME_UNSET && durMs >= 0) {
+            if (window.isSeekable && durMs != C.TIME_UNSET && durMs >= 0) {
                 s.seekableStart = 0;
                 s.seekableEnd = durMs / 1000d;
             }
